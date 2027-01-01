@@ -1,0 +1,4 @@
+# Keep FMM input files byte-identical across Windows and Unix checkouts.
+mods/** -text
+*.otf binary
+*.zip binary

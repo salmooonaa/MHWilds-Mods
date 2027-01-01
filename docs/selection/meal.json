@@ -1,0 +1,274 @@
+{
+  "app.FacilityMenu.TYPE": {
+    "fields": ["value__", "TENT", "OUTDOOR_COOKING", "TEMPORARY_TENT", "SIMPLE_TENT", "DINING_MENU"]
+  },
+  "app.FacilityMenu.CATEGORY": {
+    "fields": ["DINING"]
+  },
+  "app.GUIID.ID": {
+    "fields": ["UI090200", "UI090201", "UI090202", "UI090203", "UI090204", "UI090205"]
+  },
+  "app.cGUISystemModuleOpenTentMenu": {
+    "methods": ["stackTentMenuOpen", "startTentMenuOpen", "exitTent"],
+    "fields": ["_StackTentMenu", "_Phase"]
+  },
+  "app.PlayerCommonAction.cUseItemBonfire": {
+    "methods": ["doEnter", "guiEventAction", "doExit"],
+    "fields": ["_Phase"]
+  },
+  "app.PlayerCommonAction.cBonfireCooking": {
+    "methods": ["doEnter", "guiEventAction", "doExit"],
+    "fields": ["_Phase"]
+  },
+  "app.gui_action_message.cDecideCookingMenu": {
+    "methods": ["get_MenuId"],
+    "fields": ["<MenuId>k__BackingField"]
+  },
+  "app.GUI090001Accessor": {
+    "methods": ["openCommonMenu", "reopenCommonMenu", "getCommonmenuInfo"]
+  },
+  "app.GUI090001Accessor.MenuInfo": {
+    "fields": ["FacilityMenuType", "FacilityCategory", "IsDecided"]
+  },
+  "app.GUI090001": {
+    "methods": ["openMenu", "executeMenu", "requestDiningMenu", "requestMealEffect"],
+    "fields": ["_CurrentMenu", "_ExecuteMenu"]
+  },
+  "app.user_data.FacilityMenuData.cBaseData": {
+    "methods": ["get_MenuId", "get_ExecuteType"],
+    "fields": ["<MenuId>k__BackingField", "<ExecuteType>k__BackingField"]
+  },
+  "app.GUI090200.MODE": {
+    "fields": ["MENU", "MYSET"]
+  },
+  "app.GUI090200PartsMainList.SelectMode": {
+    "fields": ["Normal", "RegisterMyset"]
+  },
+  "app.GUI090200": {
+    "methods": ["onOpen", "executeMyset", "onClose", "updateStatus", "registerMyset", "rollbackFoods"],
+    "fields": ["Executed", "<_PartsMainList>k__BackingField", "<_Mode>k__BackingField"]
+  },
+  "app.GUI090200PartsMainList": {
+    "methods": ["setPortableFoodType", "setAddFood", "rollbackFoods", "checkCanSelect", "getCurrentMealData", "getCurrentMealEffect", "isRegisterMode", "isExecutable", "execute", "<execute>b__85_1", "callbackCancel"],
+    "fields": ["<_PortableFoodType>k__BackingField", "<_AddFoodsIndex>k__BackingField", "<_SelectMode>k__BackingField"],
+    "properties": ["_PortableFoodType", "_AddFoodsIndex"]
+  },
+  "app.GUI090200PartsFoodList": {
+    "methods": ["getCurrentEffect"],
+    "fields": ["<_SlotType>k__BackingField"]
+  },
+  "app.GUI090200PartsMysetList": {
+    "methods": ["getCurrentMealEffect", "get_MysetData", "decide"]
+  },
+  "app.GUI090200PartsMysetContents": {
+    "methods": ["getCurrentMealEffect"]
+  },
+  "app.GUI090200.<>c__DisplayClass79_0": {
+    "methods": ["<executeMyset>b__1"],
+    "fields": ["mealEffect", "mysetData"]
+  },
+  "app.GUI090203PartsMainList": {
+    "methods": ["execute", "getCurrentMealEffect", "selectAddFood", "<execute>b__46_1"],
+    "fields": ["<_PortableFoodType>k__BackingField", "<_AddFoodsIndex>k__BackingField", "<_AddFoodsNum>k__BackingField", "<_UseAddFoods>k__BackingField"]
+  },
+  "app.GUI090204": {
+    "methods": ["setMenuData", "openMealSkill"]
+  },
+  "app.GUI090204PartsMenuList": {
+    "methods": ["getCurrentMealEffect"]
+  },
+  "app.cMealMySetUse": {
+    "methods": ["get_PortableFoodType", "get_AddFoods"],
+    "fields": ["<PortableFoodType>k__BackingField", "<AddFoods>k__BackingField"],
+    "properties": ["PortableFoodType", "AddFoods"]
+  },
+  "ace.GAElement`1<app.FacilityManager>": {
+    "methods": ["get_Instance"],
+    "fields": ["_Instance"]
+  },
+  "app.FacilityManager": {
+    "methods": ["get_Dining"],
+    "fields": ["<Dining>k__BackingField"],
+    "properties": ["Dining"]
+  },
+  "app.FacilityDining": {
+    "methods": ["execute", "executeLifeArea", "executeLobby", "setMealEffectLifeArea", "setMealEffectLobby", "saveMealEffect"],
+    "fields": ["_SettingData", "<MealInfo>k__BackingField", "<_LifeAreaMealEffect>k__BackingField", "_IsMealEffectSet"]
+  },
+  "app.FacilityDining.<>c__DisplayClass65_0": {
+    "methods": ["<execute>g__end|3"],
+    "fields": ["level", "mealEffect"]
+  },
+  "app.user_data.FacilityDiningSetting": {
+    "methods": ["getAddFoodsTable", "get_FoodData", "get_MealData", "get_MealSkillData", "get_MealSkillRandomTable"],
+    "fields": ["_MealData", "_FoodData", "_MealSkill", "_MealSkillRandomTable", "_MealDataLifeArea", "_MealDataLobby", "_FoodSelectData"]
+  },
+  "app.user_data.FoodSelectData": {
+    "methods": ["getUseData"],
+    "fields": ["Values"]
+  },
+  "app.user_data.FoodSelectData.Data": {
+    "fields": ["_HunterRank", "_Attack", "_Defence", "_AttrResist"]
+  },
+  "app.user_data.FoodData": {
+    "methods": ["getValues", "getDataByIndex"]
+  },
+  "app.user_data.MealData": {
+    "methods": ["getValues", "getDataByIndex"]
+  },
+  "app.user_data.MealSkillData": {
+    "methods": ["getValues", "getDataByFixedId"]
+  },
+  "app.user_data.MealSkillRandomTable": {
+    "methods": ["getValues", "getDataByIndex", "getDataNum"]
+  },
+  "app.user_data.MealData.cData": {
+    "methods": ["get_RandomTable", "get_MealSkill", "get_PortableFoodType"],
+    "fields": ["_Index", "_PortableFoodType", "<PortableFoodType>k__BackingField", "_RandomTable", "_MealSkill", "<MealSkill>k__BackingField", "_Time", "_Health", "_Stamina", "_Attack", "_Defence", "_AttrResist"],
+    "properties": ["MealSkill", "PortableFoodType"]
+  },
+  "app.user_data.FoodData.cData": {
+    "methods": ["get_RandomTable", "get_MealSkill", "get_ItemId"],
+    "fields": ["_Index", "_ItemId", "<ItemId>k__BackingField", "_IsMain", "_RandomTable", "_MealSkill", "<MealSkill>k__BackingField", "_Time", "_Health", "_Stamina", "_Attack", "_Defence", "_AttrResist"],
+    "properties": ["MealSkill", "ItemId"]
+  },
+  "app.user_data.MealDataLifeArea.cData": {
+    "fields": ["_LifeArea", "_RandomTable", "_MealSkill", "_EffectiveMinutes"]
+  },
+  "app.user_data.MealDataLobby.cData": {
+    "fields": ["_LobbyDiningMenuId", "_RandomTable", "_MealSkill", "_Ticket"]
+  },
+  "app.user_data.MealSkillData.cData": {
+    "methods": ["get_Name", "get_MealSkill"],
+    "fields": ["_Index", "_MealSkill", "<MealSkill>k__BackingField", "_Name", "_Explain", "_FreePram"],
+    "properties": ["MealSkill"]
+  },
+  "app.user_data.MealSkillRandomTable.cData": {
+    "methods": ["get_RandomTable", "get_RandomValue", "get_MealSkill"],
+    "fields": ["_Index", "_RandomTable", "_RandomValue", "_MealSkill", "<MealSkill>k__BackingField", "_Health", "_Stamina", "_Attack", "_Defence", "_AttrResist"],
+    "properties": ["MealSkill"]
+  },
+  "app.MealDef.SLOT_TYPE": {
+    "fields": ["value__", "BASE_FOOD", "ADD_00", "ADD_01", "SLOT_NUM"]
+  },
+  "app.MealDef.PORTABLE_FOOD": {
+    "fields": ["value__", "INVALID", "TYPE_00", "TYPE_01", "TYPE_02", "MAX"]
+  },
+  "app.MealDef.RANDOM_SKILL_TBL": {
+    "fields": ["value__", "INVALID", "TBL0", "TBL1", "TBL2", "TBL3", "TBL4", "TBL5", "TBL6", "TBL7", "MAX"]
+  },
+  "app.MealDef.SKILL": {
+    "fields": ["value__", "NONE", "SKILL_003", "SKILL_004", "SKILL_005", "SKILL_006", "SKILL_007", "SKILL_008", "SKILL_009", "SKILL_010", "SKILL_011", "SKILL_012", "SKILL_013", "SKILL_014", "SKILL_015", "SKILL_016", "SKILL_017", "SKILL_018", "SKILL_019", "SKILL_020", "SKILL_021", "SKILL_022", "SKILL_023", "SKILL_024", "SKILL_025", "SKILL_026", "SKILL_027", "SKILL_028", "SKILL_029", "SKILL_030", "SKILL_031", "SKILL_032", "SKILL_033", "SKILL_034", "SKILL_035", "SKILL_036", "SKILL_037", "SKILL_038", "SKILL_039", "SKILL_040", "SKILL_041", "MAX"]
+  },
+  "app.ItemDef.ID": {
+    "fields": ["value__", "INVALID", "NONE"]
+  },
+  "app.MealDef.PORTABLE_FOOD_Fixed": {
+    "fields": ["value__", "INVALID", "TYPE_00", "TYPE_01", "TYPE_02", "MAX"]
+  },
+  "app.MealDef.RANDOM_SKILL_TBL_Fixed": {
+    "fields": ["value__", "INVALID", "TBL0", "TBL1", "TBL2", "TBL3", "TBL4", "TBL5", "TBL6", "TBL7", "MAX"]
+  },
+  "app.MealDef.SKILL_Fixed": {
+    "fields": ["value__", "NONE", "SKILL_003", "SKILL_004", "SKILL_005", "SKILL_006", "SKILL_007", "SKILL_008", "SKILL_009", "SKILL_010", "SKILL_011", "SKILL_012", "SKILL_013", "SKILL_014", "SKILL_015", "SKILL_016", "SKILL_017", "SKILL_018", "SKILL_019", "SKILL_020", "SKILL_021", "SKILL_022", "SKILL_023", "SKILL_024", "SKILL_025", "SKILL_026", "SKILL_027", "SKILL_028", "SKILL_029", "SKILL_030", "SKILL_031", "SKILL_032", "SKILL_033", "SKILL_034", "SKILL_035", "SKILL_036", "SKILL_037", "SKILL_038", "SKILL_039", "SKILL_040", "SKILL_041", "MAX"]
+  },
+  "app.ItemDef.ID_Fixed": {
+    "fields": ["value__", "INVALID", "NONE"]
+  },
+  "app.MealDef": {
+    "methods": ["getSKILLFromFixed", "getFixedFromSKILL", "getPORTABLE_FOODFromFixed", "getFixedFromPORTABLE_FOOD", "isValid", "Name", "Explain", "Data"],
+    "fields": ["ADD_FOOD_NUM", "INVALID_FOOD_TYPE"]
+  },
+  "app.MealUtil": {
+    "methods": ["getMealSkillRandomTableData", "getFoodDataFromItemId", "getFoodDataIndexFromItemId", "isEnableSlot", "isEnableAddSlot", "getAddFood", "getMealDataLifeArea", "getMealDataLobby"]
+  },
+  "app.MealUtil.<>c__DisplayClass6_0": {
+    "methods": ["<getMealSkillRandomTableData>b__0"],
+    "fields": ["isEnableDataFunc", "tableId"]
+  },
+  "app.MealUtil.<>c": {
+    "methods": ["<getMealSkillRandomTableData>b__6_1"],
+    "fields": ["<>9__6_1"]
+  },
+  "app.FacilityUtil": {
+    "methods": ["lotRandomData"]
+  },
+  "app.cMealEffect": {
+    "methods": ["copyFrom", "addParam", "addRandomTableParam", "<addRandomTableParam>b__42_0", "addRandomData", "addSkill", "getSkill", "getDurationSec", "get_SkillFlag", "get_SkillEnabeFlag", "applySaveParam", "resetMealSkill"],
+    "fields": ["SKILL_NUM", "SKILL_NUM_MAX", "_SkillEnum", "<SkillFlag>k__BackingField", "<SkillEnabeFlag>k__BackingField", "_MaxHealthAdd", "_MaxStaminaAdd", "_AttackAdd", "_DefenceAdd", "_AttrResistAdd", "_DurationTimer", "<DurationSec>k__BackingField"],
+    "properties": ["SkillFlag", "SkillEnabeFlag", "DurationSec"]
+  },
+  "ace.Bitset`1<app.MealDef.SKILL>": {},
+  "ace.Bitset": {
+    "methods": ["isOn", "get_Raw", "get_Length"],
+    "fields": ["_Value", "_MaxElement"]
+  },
+  "app.ItemDef": {
+    "methods": ["getIDFromFixed", "isValid"]
+  },
+  "app.ItemUtil": {
+    "methods": ["getItemNum"]
+  },
+  "app.ItemUtil.STOCK_TYPE": {
+    "fields": ["POUCH", "BOX", "BOTH", "BOTH_POUCH_BOX", "BOTH_BOX_POUCH"]
+  },
+  "app.MessageUtil": {
+    "methods": ["getMealSkillName", "getText"]
+  },
+  "via.gui.message": {
+    "methods": ["get", "isExistGuid"]
+  },
+  "via.Language": {
+    "fields": ["SimplelifiedChinese", "TransitionalChinese", "English"]
+  },
+  "ace.GAElement`1<app.PlayerManager>": {
+    "methods": ["get_Instance"]
+  },
+  "app.PlayerManager": {
+    "methods": ["getMasterPlayer", "getMasterPlayerInfo"]
+  },
+  "app.cPlayerManageInfo": {
+    "methods": ["get_Character"]
+  },
+  "app.HunterCharacter": {
+    "methods": ["get_HunterStatus", "get_IsMaster"]
+  },
+  "app.cHunterStatus": {
+    "methods": ["get_MealEffect", "get_IsMaster"],
+    "fields": ["_MealEffect"]
+  },
+  "app.cHunterMealEffect": {
+    "methods": ["setMealEffect", "setNetMealEffect", "isActiveSkill"],
+    "fields": ["_MealEffect", "<Status>k__BackingField", "_IsEffectActive", "_DurationTimer"],
+    "properties": ["Status"]
+  },
+  "app.savedata.cDiningParam": {
+    "methods": ["getMealEffect", "setMealEffect"]
+  },
+  "app.savedata.cMealEffectParam": {
+    "fields": ["SkillEnum"]
+  },
+  "app.net_packet.cPlMealEffect": {
+    "fields": ["MealSkill", "IsEnableMealSkill"]
+  },
+  "app.GUI090201.MODE": {
+    "fields": ["RESULT", "CURRENT_STATUS", "DEMO"]
+  },
+  "app.GUI090201": {
+    "methods": ["setMealEffect", "setMode"],
+    "fields": ["<_MealEffect>k__BackingField", "<_AddSkillList>k__BackingField"]
+  },
+  "app.GUI090202": {
+    "methods": ["setMealEffect"],
+    "fields": ["<_MealEffect>k__BackingField", "<_AddMealEffect>k__BackingField", "<_AddSkillList>k__BackingField"]
+  },
+  "app.GUI080000": {
+    "fields": ["CurrentMealData"]
+  },
+  "app.GUI080000SkillPageBase": {
+    "methods": ["setupMealSkill"]
+  },
+  "app.GUI080000MealSkillParts": {
+    "methods": ["setSkill"]
+  }
+}

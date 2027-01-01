@@ -1,0 +1,372 @@
+{
+  "ace.GAElement`1<app.PlayerManager>": {
+    "methods": ["get_Instance"],
+    "fields": ["_Instance"],
+    "properties": ["Instance"]
+  },
+  "ace.GAElement`1<app.MasterFieldManager>": {
+    "methods": ["get_Instance"],
+    "fields": ["_Instance"],
+    "properties": ["Instance"]
+  },
+  "ace.GAElement`1<app.AppEffectManager>": {
+    "methods": ["get_Instance"],
+    "fields": ["_Instance"],
+    "properties": ["Instance"]
+  },
+  "app.PlayerManager": {
+    "methods": ["getMasterPlayer", "getMasterPlayerInfo", "isUserControlPlayer"]
+  },
+  "app.cPlayerManageInfo": {
+    "methods": ["get_CharacterValid", "get_Character"],
+    "fields": ["<Character>k__BackingField"],
+    "properties": ["Character"]
+  },
+  "app.MasterFieldManager": {
+    "methods": ["get_CurrentStage"]
+  },
+  "app.FieldUtil": {
+    "methods": ["isTrainingStage"]
+  },
+  "app.PorterUtil": {
+    "methods": ["isInTrainingArea"]
+  },
+  "app.FieldDef.STAGE": {},
+  "app.AppEffectManager": {
+    "methods": ["get_EffectController"],
+    "fields": ["_EffectController"]
+  },
+  "app.AppEffectManager.EffectEmitMask": {
+    "fields": ["DrawBlood", "MasterOnly", "LobbyReplicaCulling", "CV_Normal"]
+  },
+  "app.HunterCharacter": {
+    "methods": ["get_IsUserControl", "get_IsMaster", "get_HunterStatus", "get_WeaponType", "get_WeaponID", "get_Weapon", "get_SubWeapon", "get_WeaponHandling", "get_HunterEffect", "evHit_AttackPostProcess"],
+    "fields": ["_HunterEffect"]
+  },
+  "app.CharacterBase": {
+    "methods": ["get_BaseActionController", "get_SubActionController"]
+  },
+  "app.AppBehavior": {},
+  "via.Behavior": {},
+  "via.Component": {
+    "methods": ["get_GameObject"]
+  },
+  "via.GameObject": {
+    "methods": ["get_Valid"]
+  },
+  "ace.cActionController": {
+    "methods": ["get_CurrentActionID"],
+    "fields": ["_CurrentActionID"]
+  },
+  "ace.ACTION_ID": {
+    "methods": ["get_Category", "get_Index", "get_Valid"],
+    "fields": ["_Category", "_Index"]
+  },
+  "app.Weapon": {
+    "methods": ["get_Hunter", "get_IsUserControl", "get_IsReserveWeapon", "get_IsSubWeapon", "get_WpType", "evHit_AttackPostProcess", "evHit_ShellAttackPostProcess"]
+  },
+  "app.cHunterStatus": {
+    "methods": ["get_AttackPower", "get_IsNpc", "get_IsUserControl"]
+  },
+  "app.cHunterAttackPower": {
+    "fields": ["_WeaponAttrType"]
+  },
+  "app.WeaponDef": {
+    "methods": ["Attribute", "SubAttribute", "hitAttrToWpAttr", "wpAttrToHitAttr", "hitCondToWpAttr"]
+  },
+  "app.WeaponDef.ATTR": {
+    "fields": ["NONE", "FIRE", "WATER", "ICE", "ELEC", "DRAGON", "POISON", "PARALYSE", "SLEEP", "BLAST"]
+  },
+  "app.WeaponDef.TYPE": {
+    "fields": ["LONG_SWORD", "SHORT_SWORD", "TWIN_SWORD", "TACHI", "HAMMER", "WHISTLE", "LANCE", "GUN_LANCE", "SLASH_AXE", "CHARGE_AXE", "ROD", "BOW", "HEAVY_BOWGUN", "LIGHT_BOWGUN"]
+  },
+  "app.cEnemyStockDamage.mcEnemyHitMarkManager": {
+    "methods": ["playHitMarkEffect"],
+    "fields": ["_EffectController"]
+  },
+  "app.cEnemyStockDamage.mcAnimalHitMarkManager": {
+    "methods": ["playHitMarkEffect"]
+  },
+  "app.cEnemyStockDamage.cCalcDamage": {
+    "fields": ["Common", "Element", "Physical", "HitResponse"]
+  },
+  "app.cEnemyStockDamage.cCalcDamageCommon": {
+    "fields": ["Attacker"]
+  },
+  "app.TARGET_ACCESS_KEY": {
+    "methods": ["get_Valid"],
+    "fields": ["Category", "UniqueIndex"]
+  },
+  "app.TARGET_ACCESS_KEY.CATEGORY": {
+    "fields": ["PLAYER", "ENEMY", "OTOMO", "NPC", "PORTER", "GIMMICK"]
+  },
+  "app.TargetAccessKeyUtil": {
+    "methods": ["getHunterCharacter", "getGameObject"]
+  },
+  "app.HitInfo": {
+    "methods": ["getActualAttackOwner", "get_AttackOwner", "get_AttackObj", "get_DamageOwner", "get_AttackData", "get_HitID", "get_MultiHitCount"],
+    "properties": ["AttackOwner", "AttackData", "DamageOwner", "HitID"]
+  },
+  "app.cAttackParamBase": {
+    "fields": ["_AttackAttr", "_AttackCond", "_AttrValue"]
+  },
+  "app.cAttackParamPl": {
+    "fields": ["_WeaponType", "_IsReserveShellHit", "_HitEffectType", "_HitEffectOverwriteConnectID", "_DisableHitEffect"]
+  },
+  "app.HitDef.ATTR": {
+    "fields": ["NONE", "FIRE", "WATER", "ELEC", "ICE", "DRAGON", "MAX"]
+  },
+  "app.HitDef.CONDITION": {
+    "fields": ["NONE", "POISON", "PARALYSE", "SLEEP", "BLAST"]
+  },
+  "app.HitDef.HIT_EFFECT_TYPE_PL": {
+    "fields": ["NONE", "SLASH", "BLOW", "STAB", "SHOT", "ARROW", "ARROW_KYOKUSYA", "EXPLOSION", "GUNLANCE_SHOT", "PARRY"]
+  },
+  "app.HitDef.HIT_EFFECT_DISABLE_TYPE": {
+    "fields": ["PHYSICAL", "ELEMENT", "CONDITION", "MAIN_WP_HIT", "SUB_WP_HIT", "WP10_INSECT"]
+  },
+  "app.Hit.HIT_RESPONSE": {
+    "fields": ["LOW", "MIDDLE", "HIGH", "RECOIL"]
+  },
+  "app.Hit.CRITICAL_TYPE": {
+    "fields": ["NONE", "CRITICAL", "NEGATIVE"]
+  },
+  "app.EnemyDef.CONDITION": {
+    "fields": ["POISON", "PARALYSE", "SLEEP", "BLAST", "STUN"]
+  },
+  "app.EnemyDef.Effect": {
+    "methods": ["getHitEffectID", "getHitEffectIDPoint", "getHitEffectIDLegendaryScar", "getHitEffectIDSkillRyukiExplosion", "getHitEffectIDSkillScorching"]
+  },
+  "app.EffectID_Hit": {
+    "methods": ["getTypeID", "getCategoryID", "getElementID", "getID"]
+  },
+  "app.EffectID_Hit.TYPE_ID": {
+    "fields": ["PL", "EM"]
+  },
+  "app.EffectID_Hit.CATEGORY_ID": {
+    "fields": ["PL_SLASH", "PL_BLOW", "PL_STAB", "PL_SHOT", "PL_ARROW", "PL_PARRY", "EM_COMMON", "EM_EX"]
+  },
+  "app.EffectID_Hit.ELEMENT_ID": {
+    "fields": ["PL_SLASH_FIRE"]
+  },
+  "app.EffectID_Hit.ELEMENT_ID_Fixed": {
+    "fields": ["PL_SLASH_FIRE"]
+  },
+  "app.EffectID_Hit.ID": {
+    "fields": ["PL_SLASH_FIRE", "PL_SLASH_WATER", "PL_SLASH_ICE", "PL_SLASH_ELEC", "PL_SLASH_DRAGON", "PL_BLOW_FIRE", "PL_BLOW_WATER", "PL_BLOW_ICE", "PL_BLOW_ELEC", "PL_BLOW_DRAGON", "PL_STAB_FIRE", "PL_STAB_WATER", "PL_STAB_ICE", "PL_STAB_ELEC", "PL_STAB_DRAGON", "PL_SHOT_FIRE", "PL_SHOT_WATER", "PL_SHOT_ICE", "PL_SHOT_ELEC", "PL_SHOT_DRAGON", "PL_ARROW_FIRE", "PL_ARROW_WATER", "PL_ARROW_ICE", "PL_ARROW_ELEC", "PL_ARROW_DRAGON", "PL_PARRY_FIRE", "PL_PARRY_WATER", "PL_PARRY_ICE", "PL_PARRY_ELEC", "PL_PARRY_DRAGON", "PL_SLASH_KAN", "PL_SLASH_CRITICAL", "PL_SLASH_NON_ATTR", "PL_SLASH_POINT", "PL_SLASH_POISON", "PL_SLASH_PARALYSE", "PL_SLASH_SLEEP", "PL_SLASH_BLAST"]
+  },
+  "app.cEffectController": {
+    "methods": ["playEffect", "playEffectCore", "playEffectRefResident", "playEffectLoop", "playEffectLoopCore", "playEffectLoopRefResident", "updateEffect"],
+    "fields": ["_Owner", "_HitEffect", "_CommonEffect"]
+  },
+  "app.cEffectOverwriteParams": {
+    "methods": ["get_Scale", "set_Scale", "get_IsUpdateScale", "set_IsUpdateScale", "get_DisableMain", "get_DisableSub", "set_DisableSub", "get_IsMaster", "get_ConnectID", "get_FollowParent"],
+    "fields": ["_Scale", "_BitFlag"],
+    "properties": ["Scale", "IsUpdateScale", "DisableMain", "DisableSub", "IsMaster", "ConnectID", "FollowParent"]
+  },
+  "app.EPVExpertHit": {
+    "methods": ["playEffect", "getPlayElements", "makeRequsetParams", "getRequestInfo", "updateParam", "applayOverwriteParams"]
+  },
+  "app.EPVExpertHit.ExRangeTrack_HitEffectBase": {
+    "methods": ["updateRequsetParams"],
+    "fields": ["Scale", "ScaleRandom"]
+  },
+  "app.EPVExpertHit.ExRangeTrack_HitEffect": {},
+  "app.EPVExpertHit.ExRangeTrack_HitEffectSub": {},
+  "app.EPVExpertHitBase`1.cRequsetParams<app.EPVExpertHitData>": {
+    "fields": ["Owner", "FollowParent", "FollowJoint", "ConnectID", "DisableMain", "DisableSub", "Scale"]
+  },
+  "app.EPVExpertHitBase`1<app.EPVExpertHitData>": {
+    "methods": ["setupRequestInfo"]
+  },
+  "app.EPVExpertHitBase`1<app.EPVExpertDamageData>": {
+    "methods": ["setupRequestInfo"]
+  },
+  "app.EPVExpertDamage": {
+    "methods": ["applayOverwriteParams"]
+  },
+  "app.EPVExpertHit.<getRequestInfo>d__8": {
+    "methods": ["MoveNext"],
+    "fields": ["<>2__current", "elements", "param", "rangeTrack_HitEffect", "rangeTrack_HitEffectSub"]
+  },
+  "app.EPVExpertHitData": {
+    "methods": ["get_TypeID", "get_CategoryID"]
+  },
+  "app.EPVExpertHitData.Element": {
+    "methods": ["get_ElementID", "get_Sub", "get_ConnectPlayID"],
+    "fields": ["_Sub", "_ElementID", "ConnectID", "ElementID_Fixed"]
+  },
+  "app.EPVExpertDataElement": {
+    "methods": ["get_GroupNames"]
+  },
+  "app.mcShellCallEffect": {
+    "methods": ["callShellHitMarkEffect"]
+  },
+  "app.mcShellPlGun": {
+    "methods": ["callHitMarkEffect"],
+    "fields": ["_IsUserControl"]
+  },
+  "app.mcShellPlWp11Arrow": {
+    "methods": ["callHitMarkEffect"],
+    "fields": ["_HunterEffect"]
+  },
+  "app.cHunterEffect": {
+    "methods": ["get_HunterCharacter", "playWpEffect", "playWpEffectLoop", "playArrowEffectLoop", "playEffect", "playEffectLoop", "playEffectLoop_Force"],
+    "fields": ["_Controller", "_OEM2"],
+    "properties": ["HunterCharacter"]
+  },
+  "app.cHunterWeaponHandlingBase": {
+    "methods": ["get_Hunter"]
+  },
+  "app.cHunterWp00Handling": {
+    "methods": ["get_ChargeLevel", "callChargeEffect"],
+    "fields": ["_EffectChargeLevel"]
+  },
+  "app.Wp00Def.CHARGE_LEVEL": {
+    "fields": ["LV0", "LV1", "LV2", "LV3"]
+  },
+  "app.cHunterWp08Handling": {
+    "methods": ["get_BinEffectID", "get_IsCallDischargeHitEffect"],
+    "fields": ["_BinEffectID"]
+  },
+  "app.Wp08Def": {
+    "methods": ["getEffectID_Bin"]
+  },
+  "app.Wp08Def.BIN_TYPE": {
+    "fields": ["POWER", "ELEMENT", "DRAGON", "STAMINA", "PARALYSE", "POISON"]
+  },
+  "app.Wp08Def.BIN_TYPE_EFFECT_ID": {
+    "fields": ["_SwordAwakeLoop", "_CompressCharge", "_DischargeLoop", "_DischargeHit"]
+  },
+  "app.cHunterWp09Handling": {
+    "fields": ["_BinEffectID"]
+  },
+  "app.Wp09Def": {
+    "methods": ["getEffectID_Bin"]
+  },
+  "app.Wp09Def.BIN_TYPE": {
+    "fields": ["GRENADE", "ELEMENT"]
+  },
+  "app.Wp09Def.BIN_TYPE_EFFECT_ID": {
+    "fields": ["_SwordEnhancedLoop"]
+  },
+  "app.cHunterWp10Handling": {
+    "methods": ["updateChargeEffect", "updateInsectChargeEffect"]
+  },
+  "app.cHunterWp11Handling": {
+    "methods": ["callChargeEffect"]
+  },
+  "app.PlayerEffectController": {
+    "methods": ["updateCharge"],
+    "fields": ["_ChargeLevel", "_EffectContainer", "_cpOEM", "_cpOEM2"]
+  },
+  "app.EffectID_Common": {
+    "methods": ["getTypeID", "getCategoryID", "getElementID"]
+  },
+  "app.EffectID_Common.TYPE_ID": {
+    "fields": ["PL", "EM"]
+  },
+  "app.EffectID_Common.CATEGORY_ID": {
+    "fields": ["PL_WP00", "PL_WP08", "PL_WP09", "PL_WP10", "PL_WP11"]
+  },
+  "app.EffectID_Common.ID": {
+    "fields": ["PL_WP00_CHARGE_1", "PL_WP00_CHARGE_2", "PL_WP00_CHARGE_3", "PL_WP08_AWAKE_DRAGON", "PL_WP08_AWAKE_ELEM_FIRE", "PL_WP08_AWAKE_ELEM_WATER", "PL_WP08_AWAKE_ELEM_ELEC", "PL_WP08_AWAKE_ELEM_ICE", "PL_WP08_AWAKE_ELEM_DRAGON", "PL_WP08_COMPRESS_CHARGE_ELEM_FIRE", "PL_WP08_COMPRESS_CHARGE_ELEM_WATER", "PL_WP08_COMPRESS_CHARGE_ELEM_ELEC", "PL_WP08_COMPRESS_CHARGE_ELEM_ICE", "PL_WP08_COMPRESS_CHARGE_ELEM_DRAGON", "PL_WP08_DISCHARGE_ELEM_FIRE", "PL_WP08_DISCHARGE_ELEM_WATER", "PL_WP08_DISCHARGE_ELEM_ELEC", "PL_WP08_DISCHARGE_ELEM_ICE", "PL_WP08_DISCHARGE_ELEM_DRAGON", "PL_WP08_DISCHARGE_HIT_ELEM_FIRE", "PL_WP08_DISCHARGE_HIT_ELEM_WATER", "PL_WP08_DISCHARGE_HIT_ELEM_ELEC", "PL_WP08_DISCHARGE_HIT_ELEM_ICE", "PL_WP08_DISCHARGE_HIT_ELEM_DRAGON", "PL_WP09_SWORD_ENHANCED_FIRE", "PL_WP09_SWORD_ENHANCED_WATER", "PL_WP09_SWORD_ENHANCED_ELEC", "PL_WP09_SWORD_ENHANCED_ICE", "PL_WP09_SWORD_ENHANCED_DRAGON", "PL_WP10_CHARGE_KEEP", "PL_WP10_CHARGE_KEEP_WP", "PL_WP11_CHARGE_LV1", "PL_WP11_CHARGE_LV2", "PL_WP11_CHARGE_LV3", "PL_WP11_CHARGE_LV4"]
+  },
+  "app.EPVExpertCommon": {
+    "methods": ["playEffect", "playEffectLoop", "getPlayElements", "getRequestInfo", "updateParam"]
+  },
+  "app.EPVExpertCommonData.Element": {
+    "methods": ["get_ElementID", "get_LoopEnd"]
+  },
+  "app.AppEffectController": {
+    "methods": ["get_CpEffectPlayer", "get_CalculatedAlpha", "requestExternalAlpha"]
+  },
+  "via.effect.script.EffectSingleton`1<via.effect.script.EffectManager>": {
+    "methods": ["get_Instance", "isCreated"],
+    "fields": ["_Instance"]
+  },
+  "via.effect.script.EffectManager": {
+    "methods": ["createEffectAutoDestroy", "createEffectInternal", "get_requestParamType"]
+  },
+  "via.effect.script.EffectManager.RequestInfo": {
+    "methods": ["get_RequestParam"],
+    "fields": ["Owner", "HitObject", "FollowTarget", "FollowJoint", "Data", "GroupName", "GroupParams", "Pos", "OWParam", "AddParam"],
+    "properties": ["RequestParam"]
+  },
+  "via.effect.script.EffectManager.RequestParam": {
+    "fields": ["Scale", "UniformScale", "BaseScale", "ScaleRandom"]
+  },
+  "via.effect.script.EffectManager.RequestAdditionalParam": {
+    "fields": ["AdditionalScale", "AdditionalUniformScale"]
+  },
+  "via.effect.script.EffectManager.RequestOverwriteParam": {},
+  "via.effect.script.EffectManager.RequestParamComposeType": {
+    "fields": ["Overwrite", "Additional"]
+  },
+  "via.effect.script.EffectManager.WwiseTriggerInfo": {},
+  "via.effect.ProviderData": {
+    "methods": ["get_Valid", "getResourcesCount"]
+  },
+  "via.effect.script.EPVExpertBase": {
+    "methods": ["get_owner"]
+  },
+  "via.effect.script.EPVStandardData.Element": {
+    "methods": ["get_id", "get_scale", "get_maskEnable", "get_maskBit"],
+    "fields": ["ID", "Scale"]
+  },
+  "via.effect.script.EPVDataElement": {
+    "methods": ["get_owner", "get_triggerId", "get_stopTriggerId", "get_soundPlayTrigger", "get_soundStopTrigger"],
+    "fields": ["GUID", "TriggerId", "StopTriggerId"]
+  },
+  "via.effect.script.CreatedEffectContainer": {
+    "methods": ["getSerialNo", "getOwner", "get_Owner", "getEPVDataElement", "getAllPlayers", "getPlayers", "getEffectNum", "getFollowTarget", "get_isDisposing", "get_isFinished", "get_isReadyResource", "get_isLoopEffect", "get_WwiseTriggerInfo", "stopSound", "setScale", "setUniformScale", "commandSetScale", "commandSetUniformScale"],
+    "fields": ["SerialNo", "Creator", "CreatedEffects", "Request", "wwiseTriggerInfo"],
+    "properties": ["WwiseTriggerInfo"]
+  },
+  "via.effect.script.CreatedEffectContainer.RequestCommand": {
+    "fields": ["command", "ParamF", "ParamVec3", "TargetData"]
+  },
+  "via.effect.script.CreatedEffectContainer.RequestCommand.Command": {
+    "fields": ["SetScale", "SetUniformScale"]
+  },
+  "via.effect.EffectPlayer": {
+    "methods": ["get_ResourcePath", "get_EmitterInstanceNum", "get_State", "get_Running", "get_Looped", "get_ReadyResource", "get_EmitMaskBit", "set_EmitMaskBit", "get_GroupEnabled", "get_Color"]
+  },
+  "via.effect.PlayerState": {
+    "fields": ["Idle", "Start", "Running", "Finish", "Finished", "ForceStop", "Restart"]
+  },
+  "via.effect.script.ObjectEffectManager": {
+    "methods": ["requestEffect", "requestEffectInternal", "registerCreatedEffectDataList", "getCreatedEffectFromEffectID", "getCurrentGameObject"]
+  },
+  "via.effect.script.ObjectEffectManager2": {
+    "methods": ["requestEffect", "requestEffectInternal", "registerCreatedEffectDataList", "getCreatedEffectFromEffectID", "getCurrentGameObject"]
+  },
+  "via.effect.script.ObjectEffectManagerBase": {
+    "methods": ["get_EventWwiseTrigger"],
+    "fields": ["CreatedEffectDataList"]
+  },
+  "via.effect.script.ObjectEffectManagerBase.CreatedEffectData": {
+    "fields": ["id", "list"]
+  },
+  "via.effect.script.ObjectEffectManagerBase.Handle_WwiseTrigger": {
+    "methods": ["Invoke"]
+  },
+  "via.effect.script.RequestEffectArgContext": {
+    "fields": ["EffectId", "FollowTarget", "Element", "WwiseTriggerInfo"]
+  },
+  "via.effect.script.RequestEffectParam": {
+    "fields": ["_EffectId", "_ExternalIndex", "_FollowTarget", "_WwiseTriggerInfo"]
+  },
+  "via.effect.script.EffectID": {
+    "methods": ["get_isValid", "get_dataContainerIndex", "get_containerID", "get_elementID", "get_isContainerIDOnly", "get_isDataContainerIndexOnly", "get_isElementIDOnly"],
+    "fields": ["DataContainerIndex", "ContainerID", "ElementID"]
+  },
+  "via.effect.script.EPVDataContainer.StandardDataSetting": {
+    "methods": ["get_id"],
+    "fields": ["ID", "Data"]
+  },
+  "via.effect.script.EPVDataContainer.ExpertDataSetting": {
+    "methods": ["get_data"],
+    "fields": ["Data"]
+  }
+}

@@ -1,0 +1,190 @@
+{
+  "ace.GAElement`1<ace.SaveDataManagerBase>": {
+    "methods": ["get_Instance"],
+    "fields": ["_Instance"],
+    "properties": ["Instance"]
+  },
+  "ace.GAElement`1<ace.GUIManagerBase>": {
+    "methods": ["get_Instance"],
+    "fields": ["_Instance"],
+    "properties": ["Instance"]
+  },
+  "ace.GAElement`1<app.VariousDataManager>": {
+    "methods": ["get_Instance"],
+    "fields": ["_Instance"],
+    "properties": ["Instance"]
+  },
+  "ace.GAElement`1<app.NetworkManager>": {
+    "methods": ["get_Instance"],
+    "fields": ["_Instance"],
+    "properties": ["Instance"]
+  },
+  "ace.SaveDataManagerBase": {},
+  "ace.GUIManagerBase`2<app.GUIID.ID,app.GUIFunc.TYPE>": {},
+  "ace.GUIManagerBase": {},
+  "app.SaveDataManager": {
+    "methods": ["getCurrentUserSaveData", "get_IsSaveLoadFlowRunning"],
+    "fields": ["CurrentUserDataIndex"]
+  },
+  "app.savedata.cUserSaveParam": {
+    "methods": ["get_Equip"],
+    "fields": ["_Equip"]
+  },
+  "app.savedata.cEquipParam": {
+    "methods": ["getOuterArmorFlag", "getOuterArmorFlagIndex", "canUnlockOuterArmor", "unlockOuterArmor", "setOuterArmorFlag", "updateOuterArmorSameSeriesFlag", "setupForContinue", "setupAfterLoad", "setupBeforeSave"],
+    "fields": ["_OuterArmorFlags", "_OuterArmorCurrent", "_AppearanceMySet", "_ArmorMaleFlagParam", "_ArmorFemaleFlagParam", "OUTER_ARMOR_FLAG_COUNT"]
+  },
+  "app.savedata.cArmorGenderFlagParam": {
+    "fields": ["_ArmorCreatedParam", "_ArmorCheckedParam"]
+  },
+  "app.savedata.cOuterArmorParam": {
+    "methods": ["isMatch"],
+    "fields": ["Series", "Gender", "Series_INIT_VALUE", "Gender_INIT_VALUE"]
+  },
+  "app.savedata.cOuterArmorSet": {
+    "methods": ["getPart", "checkUnowned", "checkDlcEquipment"],
+    "fields": ["OUTER_ARMOR_SLOTS", "_Armor"]
+  },
+  "app.savedata.cAppearanceMySet": {
+    "methods": ["checkUnowned", "load", "save"],
+    "fields": ["_OuterArmor", "_UnsetFlags"]
+  },
+  "app.EquipUtil": {
+    "methods": ["isHaveOuterArmor", "isMatchOuterArmor", "setCurrentOuterArmor", "setCurrentOuterArmorInvalid", "getCurrentOuterArmorSaveData"]
+  },
+  "app.ArmorUtil": {
+    "methods": ["getIsCreatedArmor", "isOneSetCurrentOuterArmor"]
+  },
+  "app.VariousDataManager": {
+    "methods": ["get_Setting"],
+    "fields": ["_Setting"]
+  },
+  "app.user_data.VariousDataManagerSetting": {
+    "methods": ["get_EquipDatas", "get_DlcLinkData"],
+    "fields": ["_EquipDatas", "_DlcLinkData"]
+  },
+  "app.user_data.EquipDataSetting": {
+    "methods": ["get_OuterArmorData"],
+    "fields": ["_OuterArmorData", "OuterArmorDataIndex", "_ArmorSeriesData", "ArmorSeriesSameModelTable"]
+  },
+  "app.user_data.OuterArmorData": {
+    "methods": ["getValues"]
+  },
+  "app.user_data.OuterArmorData.cData": {
+    "fields": ["_Index", "_Series", "_PartsType", "_NameMale", "_NameFemale", "_DataValue"]
+  },
+  "app.user_data.ArmorSeriesData.cData": {
+    "fields": ["_Series", "_IsOneSet", "_ModelVariety", "_ModId", "_ModSubMaleId", "_ModSubFemaleId"]
+  },
+  "app.ArmorDef": {
+    "methods": ["Data", "OuterArmorData", "IsOneSet", "ModelVariety", "getSERIESFromFixed"]
+  },
+  "app.ArmorDef.SERIES_Serializable": {
+    "methods": ["tryGetEnum"],
+    "fields": ["_Value"]
+  },
+  "app.ArmorDef.ARMOR_PARTS_Serializable": {
+    "methods": ["tryGetEnum"],
+    "fields": ["_Value"]
+  },
+  "app.GUI080200": {
+    "methods": ["openHunterOuterEquipList"],
+    "properties": ["_HunterOuterEquipList", "_HunterOverview", "_EquipPreviewParts"]
+  },
+  "app.GUI080200HunterOuterEquipList": {
+    "methods": ["setupArmorSeriesCore", "addDispInfo", "isVisibleItem", "updatePreview", "callbackCancel", "callbackDecide", "decide"],
+    "fields": ["_ActivateSourcePart", "_CurrentFilterType", "_CurrentFilterAlphaBetaType", "_DecideCallback", "_IsPreviewAllowed"]
+  },
+  "app.cGUIArmorSeriesListParts": {
+    "methods": ["setupArmorSeriesCore", "isVisibleItem"],
+    "fields": ["_DispInfoList", "_DispPartsList"]
+  },
+  "app.cGUIArmorSeriesListParts.ListDispInfo": {
+    "fields": ["<Series>k__BackingField", "<Gender>k__BackingField", "<Type>k__BackingField", "<IsBothGender>k__BackingField"],
+    "properties": ["Series", "Gender", "Type", "IsBothGender"]
+  },
+  "via.gui.Control": {},
+  "via.gui.SelectItem": {},
+  "app.cGUIEquipPreviewParts": {
+    "methods": ["setOuterArmor"]
+  },
+  "app.cEquipPreviewController": {
+    "methods": ["setOuterArmor"]
+  },
+  "app.GUI080200HunterOverview": {
+    "methods": ["sendEquipDecideToPl"]
+  },
+  "app.GUIManager": {
+    "methods": ["get_DLC"],
+    "properties": ["DLC"]
+  },
+  "app.cGUISystemModuleDlc": {
+    "methods": ["isDlcItem", "getDlcItemState"],
+    "fields": ["_Links"]
+  },
+  "app.user_data.DlcLinkData": {
+    "methods": ["get_OuterArmor"],
+    "fields": ["_OuterArmor"]
+  },
+  "app.user_data.DlcLinkDataOuterArmor": {
+    "methods": ["getValues"]
+  },
+  "app.user_data.DlcLinkDataOuterArmor.cData": {
+    "fields": ["_ArmorSeries_Fixed", "_DlcProductId_Fixed"]
+  },
+  "app.dlc.DlcProductId": {
+    "methods": ["getIDFromFixed"]
+  },
+  "app.NetworkManager": {
+    "methods": ["get_DlcService"],
+    "fields": ["_DlcService"]
+  },
+  "app.dlc.DlcService": {
+    "methods": ["isDlcCheckCompleted", "isAvailable", "isAvailableDLC"]
+  },
+  "app.ArmorDef.ARMOR_PARTS": {
+    "fields": ["value__", "HELM", "BODY", "ARM", "WAIST", "LEG", "SLINGER", "MAX"]
+  },
+  "app.ArmorDef.ARMOR_PARTS_Fixed": {
+    "fields": ["value__", "HELM", "BODY", "ARM", "WAIST", "LEG", "SLINGER", "MAX"]
+  },
+  "app.characteredit.Definition.PHYSIQUE_STYLE": {
+    "fields": ["value__", "DEFAULT", "XY", "XX", "XY_NPC", "XX_NPC", "ELDER", "CHILD", "FELYNE", "SEIKRET", "MORIVER", "WYVERIAN_ELDER"]
+  },
+  "app.EquipDef.EQUIP_INDEX": {
+    "fields": ["value__", "WEAPON", "HELM", "BODY", "ARM", "WAIST", "LEG"]
+  },
+  "app.CharacterDef.GENDER": {
+    "fields": ["value__", "MALE", "FEMALE", "NOTHING"]
+  },
+  "app.ArmorDef.MODEL_VARIETY": {
+    "fields": ["value__", "BOTH", "ONLY02", "ONLY03"]
+  },
+  "app.ArmorDef.SERIES": {
+    "fields": ["value__", "NONE", "ID_009", "ID_011", "ID_012", "ID_240", "MAX"]
+  },
+  "app.ArmorDef.SERIES_Fixed": {
+    "fields": ["value__", "NONE", "ID_009", "ID_011", "ID_012", "ID_240", "MAX"]
+  },
+  "app.GUI080200HunterOuterEquipList.FilterType": {
+    "fields": ["value__", "ALL", "TYPE1", "TYPE2", "ONESET", "MAX"]
+  },
+  "app.GUI080200HunterOuterEquipList.AlphaBetaFilterType": {
+    "fields": ["value__", "ALL", "ALPHA", "BETA", "MAX"]
+  },
+  "app.cGUIArmorSeriesListParts.ListRowDispType": {
+    "fields": ["value__", "EquipWithSeriesName", "Equip"]
+  },
+  "app.DLC_ITEM_TYPE": {
+    "fields": ["value__", "OUTER_ARMOR", "OTOMO_OUTER_ARMOR", "OUTER_WEAPON"]
+  },
+  "app.DLC_ITEM_STATE": {
+    "fields": ["value__", "INVALID", "NOT_AVAILABLE", "AVAILABLE"]
+  },
+  "app.dlc.DlcProductId.ID": {
+    "fields": ["value__", "MAX"]
+  },
+  "app.dlc.DlcProductId.ID_Fixed": {
+    "fields": ["value__", "MAX"]
+  }
+}

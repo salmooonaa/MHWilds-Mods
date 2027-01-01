@@ -1,0 +1,105 @@
+{
+  "app.EnemyManager": {
+    "methods": ["setupNetSyncRandomValue", "create", "requestMultiDifficultyChange", "evNetHostChange", "get_Setting", "<setupNetSyncRandomValue>g__setupDifficultyRandom|270_1", "<setupNetSyncRandomValue>g__setupFixedRouteRandom|270_0", "<setupNetSyncRandomValue>g__setupModelRandomSize|270_2"],
+    "fields": ["_Setting", "_IsRequestChangeMultiDifficulty"]
+  },
+  "app.EnemyManager.<>c__DisplayClass270_0": {
+    "fields": ["context", "contextArg"]
+  },
+  "app.EnemyUtil": {
+    "methods": ["lotteryDifficultyRateRandom", "getDifficultyRateRandom", "getMaxHealth_Difficulty", "getDifficultyRateMulti2", "getDifficultyRateUnique", "getQuestPlayerCount", "getJoinCompletePlayerCount", "getRewardRankFromDifficulty", "getRewardGradeFromDifficulty"]
+  },
+  "app.cEnemyContext": {
+    "methods": ["applyDifficulty_Health", "applyDifficulty_All", "get_EmID", "get_DifficultyRankId", "get_DifficultyRate", "get_LegendaryID", "get_IsHardLegendary", "get_UniqueIndex", "get_IsBoss", "get_IsZako", "contextStart"],
+    "fields": ["DifficultyRandomArray", "PlayerCountWhenApplyDifficulty", "_DifficultyRankId", "_DifficultyRate", "IsMainTarget", "ExSpawnUniqueIndex", "ModelRandomSize", "ModelRandomWidth", "FixedRouteRandomOffsetH", "FixedRouteRandomOffsetW"]
+  },
+  "app.cContextCreateArg_Enemy": {
+    "methods": ["get_DifficultyAdjustRange", "get_DifficultyRandomArrayForReceiveNet", "get_DifficultyRankId", "get_EmID", "get_IsHardLegendary", "get_LegendaryID", "get_ModelRandomSizeDifficultyRankId", "get_ExSpawnUniqueIndex"],
+    "fields": ["<DifficultyAdjustRange>k__BackingField", "<DifficultyRankId>k__BackingField", "<DifficultyRandomArrayForReceiveNet>k__BackingField"]
+  },
+  "app.cEnemyContextHolder": {
+    "methods": ["get_Chara", "get_Em", "get_IsMaster"],
+    "fields": ["_Chara", "_Em"]
+  },
+  "app.cCharacterContext": {
+    "methods": ["get_HealthManager"],
+    "fields": ["<HealthManager>k__BackingField"]
+  },
+  "app.cHealthManager": {
+    "methods": ["get_MaxHealth", "get_Health", "setup"]
+  },
+  "app.cEnemyBrowser": {
+    "methods": ["get_MaxHealth", "get_IsContextValid_DoneSetupEnd", "get_UniqueIndex", "get_DifficultyRankId"],
+    "fields": ["_Context"]
+  },
+  "app.EnemyDef": {"fields": ["DifficultyRandomOffset"]},
+  "app.cEmParamGuidBase": {"fields": ["Value"]},
+  "app.cEmParamGuid_Difficulty2_DifficultyRate": {},
+  "app.EnemyDef.DIFFICULTY_RANDOM_TYPE": {"fields": ["HEALTH", "ATTACK", "MAX"]},
+  "app.EnemyDef.DIFFICULTY_RANDOM_RANGE_TYPE": {"fields": ["RANGE_0", "RANGE_1", "RANGE_2", "RANGE_3"]},
+  "app.EnemyDef.SYNC_TYPE": {"fields": ["AUTO", "ONLY_LOCAL", "ONLY_MASTER", "ONLY_MASTER_FOR_KEEP_QUEST", "ONLY_MASTER_FORCE_REMOVE"]},
+  "app.EnemyDef.LEGENDARY_ID": {"fields": ["NONE", "NORMAL", "KING", "MAX"]},
+  "app.user_data.EnemyManagerSetting": {
+    "fields": ["_Difficulty2"],
+    "methods": ["get_Difficulty2"]
+  },
+  "app.user_data.EmParamDifficulty2": {
+    "fields": ["RandomRateStepNum", "_DifficultyRateArray", "_RandomProbabilityTblArray", "_RandomRateTblArray", "_MultiRateTblArray", "_UniqueRateTblArray"],
+    "methods": ["getDifficultyRate", "getMultiRate", "getUniqueRate", "get_RandomRateTblList", "get_RandomProbabilityTblList"]
+  },
+  "app.user_data.EmParamDifficulty2.cRandomProbabilityTable": {
+    "fields": ["_ProbM3", "_ProbM2", "_ProbM1", "_Prob0", "_ProbP1", "_ProbP2", "_ProbP3"],
+    "methods": ["getProb", "lottery"]
+  },
+  "app.user_data.EmParamDifficulty2.cRandomRateTable": {
+    "fields": ["_ValueM3", "_ValueM2", "_ValueM1", "_Value0", "_ValueP1", "_ValueP2", "_ValueP3"],
+    "methods": ["getValue"]
+  },
+  "app.user_data.EmParamDifficulty2.cDifficultyRate": {
+    "fields": ["_InstanceGuid", "_IsTutorial", "_Health", "_Attack", "_PartsVital", "_RewardGrade", "_RewardRank", "_MultiTableId"]
+  },
+  "app.user_data.EmParamDifficulty2.cMultiRate": {"fields": ["_Count", "_Health", "_Attack", "_PartsVital"]},
+  "app.user_data.EmParamDifficulty2.cUniqueRate": {"fields": ["_Health", "_Attack", "_PartsVital", "_DifficultyId"]},
+  "app.user_data.EmParamLegendary": {
+    "fields": ["HealthRate", "HealthRate_Hard", "HealthRate_King", "HealthRate_King_Hard"],
+    "methods": ["getHealthRate"]
+  },
+  "app.user_data.EmParamCommon.cQuest": {
+    "fields": ["QuestStartHealthRate", "DisableQuestStartHealthRate", "QuestStartHealthResetTimer"]
+  },
+  "app.user_data.EnemyLayoutDataBossZako.cMainTarget": {"fields": ["_DifficultyRankId", "_DifficultyAdjustRange"]},
+  "app.point_graph_data.ContextLayoutEnemyBase": {
+    "fields": ["_DifficultyRankId", "_DifficultyAdjustRange"],
+    "methods": ["get_IsUseDifficultyId", "get_IsUseDifficultyRank"]
+  },
+  "app.user_data.ExFieldParam_LayoutData.cDifficultyWeight": {
+    "fields": ["_DifficultyRank", "_LegendaryDifficultyRank", "_RandomWeight"],
+    "methods": ["getDifficultyRankID"]
+  },
+  "app.net_packet.cEmCreate": {"fields": ["DifficultyRandom", "DifficultyRank"]},
+  "ace.GAElement`1<app.EnemyManager>": {"methods": ["get_Instance"], "fields": ["_Instance"]},
+  "ace.GAElement`1<app.NetworkManager>": {"methods": ["get_Instance"], "fields": ["_Instance"]},
+  "ace.GAElement`1<app.MissionManager>": {"methods": ["get_Instance"], "fields": ["_Instance"]},
+  "app.NetworkManager": {"methods": ["get_SessionService", "isSelfId"], "fields": ["_SessionService"]},
+  "app.Net_SessionService": {
+    "methods": ["get_QuestSession", "isQuestSessionHost", "isSessionHost", "isMultiplay", "isOnline", "isSoloOnline", "getEnableMemberNum", "getHostIndex", "getSelfIndex"],
+    "fields": ["_QuestSession"]
+  },
+  "app.net_quest_session.cQuestSession": {"methods": ["isLeaving"]},
+  "app.net_session_manager.SessionManager": {"methods": ["get_SessionType", "get_GetSession"], "fields": ["_SessionType", "_Session"]},
+  "via.network.SessionBase": {"methods": ["get_HostMemberIndex", "get_SelfMemberIndex"]},
+  "app.net_session_manager.SESSION_TYPE": {"fields": ["NONE", "LOBBY", "QUEST", "LINK", "MEMORIES", "LOCAL", "MAX"]},
+  "app.net_quest_session.cCreateQuestSessionInfo.MULTIPLAY_SETTING": {"fields": ["PLAYER_WITH_NPC", "PLAYER_ONLY", "NPC_ONLY"]},
+  "app.MissionManager": {
+    "methods": ["get_QuestDirector", "get_IsPlayingQuest", "get_IsActiveQuest", "getActiveQuestHostId", "getActiveQuestLv", "getActiveQuestMissionType", "get_ActiveQuestData"],
+    "fields": ["_QuestDirector"]
+  },
+  "app.cQuestDirector": {
+    "methods": ["getActiveQuestTargetEmDifficultyRankIds", "getQuestTargetEmBrowsers", "isQuestTarget", "get_MultiPlaySetting", "notifyHostChangeQuestSession", "notifyLeaveQuestSession"]
+  },
+  "app.cActiveQuestData": {"methods": ["get_MissionId", "get_QuestData"]},
+  "app.user_data.QuestData": {"fields": ["_QuestLv", "_QuestType"], "methods": ["get_QuestLv", "get_QuestType", "getQuestType"]},
+  "app.MissionTypeList.TYPE": {"fields": ["INVALID", "MAINSTORY", "SIDESTORY", "FREEQUEST", "TUTORIAL", "KEEPQUEST", "INSTANTQUEST", "STREAM_EVENTQUEST", "STREAM_CHALLENGEQUEST", "TOURNAMENTQUEST", "TA_FREEQUEST", "TRIALQUEST", "MAX"]},
+  "app.QuestDef.QUEST_TYPE_Fixed": {"fields": ["HUNTING", "KILL", "CAPTURE", "COLLECTS", "TRANSPORT", "ARENA", "BOSSRUSH", "SPECIAL", "MAX"]},
+  "app.QuestDef.QUEST_TYPE": {"fields": ["HUNTING", "KILL", "CAPTURE", "COLLECTS", "TRANSPORT", "ARENA", "BOSSRUSH", "SPECIAL", "MAX"]}
+}

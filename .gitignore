@@ -1,0 +1,17 @@
+.venv/
+.local/
+__pycache__/
+*.py[cod]
+refs/*
+!refs/README.md
+/dist/*
+!/dist/MHWilds_LowestLegalMonsterHP.zip
+!/dist/MHWilds_UnlockAllLayeredArmor.zip
+!/dist/MHWilds_CustomRandomMealSkills.zip
+!/dist/MHWilds_ReduceElementalVFX.zip
+/MHWilds-开发Prompt.md
+/MHWilds-环境准备清单.md
+/安装与清理.md
+**/reframework/data/
+*.dmp
+*.log

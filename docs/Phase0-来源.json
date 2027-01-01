@@ -1,0 +1,39 @@
+{
+  "local": {
+    "steam_appid": 2246340,
+    "steam_buildid": 26623353,
+    "title_version": "1.043.00.0",
+    "exe_file_version": "1.43.0.0",
+    "exe_sha256": "b79938c457b4e3e2485f7902e3b5bcb0328bd2a176637b0deab3ca2af76cfe59",
+    "ref_nightly": "01482",
+    "ref_revision": "f9bd6498fe44658329ed1486b26f7941a872520a",
+    "ref_dll_sha256": "fe349b08c80812c12448da462d5810e46a8f6314e131a0725816121f61ff1860",
+    "tdb": 81,
+    "header": "refs/Enums_Internal.hpp",
+    "header_sha256": "afa496f989803665b27e1a7a422061a929544c3fa0a71f5f95a2adb9b86585bf",
+    "header_bytes": 5767869,
+    "header_date_local": "2026-12-31T18:20:56+08:00",
+    "header_groups": 11123,
+    "header_entries": 156463,
+    "complete_game_dump": false
+  },
+  "third_party": {
+    "project": "dzxrly/MHWS-NS2-Graphics-Preset-for-PC",
+    "release": "https://github.com/dzxrly/MHWS-NS2-Graphics-Preset-for-PC/releases/tag/build-data",
+    "version_reference": "https://github.com/dzxrly/MHWS-NS2-Graphics-Preset-for-PC/blob/8defe00db5c8cf900a40d4641e00dc2f0734b9e3/tools/README.md#L51",
+    "reported_file_version": "1.43.0.0",
+    "steam_buildid": null,
+    "ref_revision": null,
+    "exported_at": null,
+    "asset_id": 939721460,
+    "asset_last_updated_utc": "2026-12-25T09:26:05Z",
+    "asset_path": "refs/third_party/dzxrly-939721460/il2cpp_dump.json.gz",
+    "asset_sha256": "fe0f34d06cf225e27ba783162f07ec66e4cfb6c28f782f8455483ec9c618270f",
+    "asset_bytes": 70792590,
+    "checksum_asset_id": 939721456,
+    "checksum_file_sha256": "522ed54f27755f984e8a1af120f8975e7e65ca3c38120676a92bb6188430743c",
+    "dump_path": "refs/il2cpp_dump.json",
+    "dump_sha256": "a971d6954a6bfcabb69a076668888b7d2587596aa95bca94897bd3ff0d68a59f",
+    "dump_bytes": 2022224718
+  }
+}
