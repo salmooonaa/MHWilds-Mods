@@ -9,12 +9,13 @@
 - **地面冲击扬尘系统**：独立控制 `AppEffectManager.requestGroundSmoke`。
 - **可选扩展**：支持单独勾选减弱部位破坏/伤口飞屑（`EM_COMMON_PARTS_BREKE_*` / `EM_COMMON_SCAR_PARTS_*`）或会心闪光。
 - **3 种减弱模式 + 3 个一键预设**：缩放加速节流 / 彻底删除（0% 粒子）/ 半透明淡化。
-- **严格不改机制**：纯视觉层处理，永不跳过原函数返回空句柄，绝不影响远程武器 Hit 数或任何游戏机制。
-- 与「减少属性武器攻击特效 (`MHWilds_ReduceElementalVFX`)」无重叠冲突，可自由单独或同时启用。
+- **严格不改机制与调用参数隔离**：纯视觉层处理，永不跳过原函数返回空句柄，修改 `cEffectOverwriteParams` 后会在 POST 中还原原始 `_Scale` 与 `_BitFlag`，防止调用方复用同一参数对象时向属性特效或后续特效泄漏 `DISABLE_MAIN`/`DISABLE_SUB`；联机时同样作用于队友的命中粉尘特效。
+- 与「减少属性武器攻击特效 (`MHWilds_ReduceElementalVFX`)」枚举集合互斥且参数修改均在 POST 还原，可自由单独或同时启用。
+- **字体与语言**：缺中文字体时默认英文，支持手动切换界面语言。
 
 ## 前置依赖
 - **REFramework**（已安装至游戏根目录）。
 
 ## 安装方法（Fluffy Mod Manager）
-1. 直接将 `MHWilds_ReduceHitDustVFX_v1.0.1.zip` 拖入 **Fluffy Mod Manager** 窗口。
+1. 直接将 `MHWilds_ReduceHitDustVFX_v1.0.2.zip` 拖入 **Fluffy Mod Manager** 窗口。
 2. 在 FMM 列表中启用即可，进游戏按 `Insert` 在 `Script Generated UI` 中实时调节参数。

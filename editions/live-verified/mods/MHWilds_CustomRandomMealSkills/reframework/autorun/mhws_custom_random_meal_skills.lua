@@ -6,7 +6,7 @@
 
 local MOD_ID = "mhws_custom_random_meal_skills"
 local CONFIG_PATH = MOD_ID .. ".json"
-local VERSION = "1.0.2"
+local VERSION = "1.0.3"
 
 --------------------------------------------------------------------------------
 -- Configuration & Presets
@@ -17,6 +17,7 @@ local config = {
     slot2_skill = 0,         -- 0 = keep vanilla random; otherwise app.MealDef.SKILL enum id
     strict_table_match = true, -- true = only replace if chosen skill exists in the exact rolled RANDOM_SKILL_TBL_Fixed
     allow_all_random_tables_in_ui = false, -- false = show skills from self-cooking tables only; true = show all MealSkillRandomTable skills
+    ui_lang = "auto",          -- "auto" (English unless verified CJK font), "en", "zh"
     debug_log = false,
     presets = {
         { name = "预设 1 (Preset 1)", slot1 = 0, slot2 = 0 },
@@ -34,7 +35,11 @@ local function load_config()
     if ok and type(loaded) == "table" then
         for k, v in pairs(loaded) do
             if config[k] ~= nil and type(v) == type(config[k]) then
-                config[k] = v
+                if k == "ui_lang" then
+                    if v == "auto" or v == "en" or v == "zh" then config[k] = v end
+                else
+                    config[k] = v
+                end
             end
         end
     else
@@ -45,7 +50,7 @@ end
 load_config()
 
 --------------------------------------------------------------------------------
--- CJK Font Loader (reuses existing NotoSansSC font, falls back to English)
+-- Reliable CJK Font Loader (verifies real glyph width; never assumes index 0 == CJK)
 --------------------------------------------------------------------------------
 local CJK_RANGES = {
     0x0020, 0x00FF,
@@ -56,24 +61,68 @@ local CJK_RANGES = {
     0,
 }
 
+local FONT_CANDIDATES = { "NotoSansSC-Regular.otf", "NotoSansSC-Bold.otf" }
+local font_candidates_loaded = {}
+local font_probe_attempts = 0
 local ui_font = nil
-local use_zh = false
+local cjk_font_ready = false
+local loaded_font_name = nil
 
 do
-    if type(imgui.load_font) == "function" then
-        for _, fname in ipairs({ "NotoSansSC-Regular.otf", "NotoSansSC-Bold.otf" }) do
+    if imgui and type(imgui.load_font) == "function" then
+        for _, fname in ipairs(FONT_CANDIDATES) do
             local ok, f = pcall(imgui.load_font, fname, 18, CJK_RANGES)
-            if ok and f then
-                ui_font = f
-                use_zh = true
-                break
+            if ok and type(f) == "number" and f >= 0 then
+                font_candidates_loaded[#font_candidates_loaded + 1] = { name = fname, id = f }
             end
         end
     end
 end
 
+local function font_renders_cjk(font_id)
+    if not imgui or type(imgui.push_font) ~= "function" or type(imgui.pop_font) ~= "function"
+        or type(imgui.calc_text_size) ~= "function" then
+        return false
+    end
+    local ok, is_cjk = pcall(function()
+        imgui.push_font(font_id)
+        local ok2, res = pcall(function()
+            local s_cjk = imgui.calc_text_size("怪物猎人荒野")
+            local s_q   = imgui.calc_text_size("??????")
+            local w_cjk = s_cjk and (s_cjk.x or s_cjk[1]) or 0
+            local w_q   = s_q   and (s_q.x   or s_q[1])   or 0
+            return type(w_cjk) == "number" and type(w_q) == "number"
+                and w_cjk > 0 and w_q > 0
+                and math.abs(w_cjk - w_q) > 2.0
+                and w_cjk > w_q * 1.2
+        end)
+        pcall(imgui.pop_font)
+        return ok2 and res == true
+    end)
+    return ok and is_cjk == true
+end
+
+local function ensure_font_probed()
+    if cjk_font_ready or font_probe_attempts >= 3 then return end
+    font_probe_attempts = font_probe_attempts + 1
+    for _, cand in ipairs(font_candidates_loaded) do
+        if font_renders_cjk(cand.id) then
+            ui_font = cand.id
+            cjk_font_ready = true
+            loaded_font_name = cand.name
+            return
+        end
+    end
+end
+
+local function use_zh_ui()
+    if config.ui_lang == "en" then return false end
+    if config.ui_lang == "zh" then return true end
+    return cjk_font_ready
+end
+
 local function T(zh, en)
-    return use_zh and zh or en
+    return use_zh_ui() and zh or en
 end
 
 --------------------------------------------------------------------------------
@@ -167,7 +216,46 @@ local meal_db = {
     ui_cooking_labels = {},
     ui_all_ids = { 0 },
     ui_all_labels = {},
+    last_labels_zh = nil,
 }
+
+local function get_excel_values(ud)
+    if not ud then return nil end
+    local ok, v = pcall(function() return ud:get_field("_Values") end)
+    if ok and v ~= nil then return v end
+    local ok2, v2 = pcall(function() return ud._Values end)
+    if ok2 and v2 ~= nil then return v2 end
+    return nil
+end
+
+local function refresh_meal_ui_labels()
+    local zh = use_zh_ui()
+    if meal_db.last_labels_zh == zh and #meal_db.ui_cooking_labels > 0 then return end
+    meal_db.last_labels_zh = zh
+    local default_label = T("（保持原版随机）", "(Keep Vanilla Random)")
+    meal_db.ui_cooking_ids = { 0 }
+    meal_db.ui_cooking_labels = { default_label }
+    for _, sk in ipairs(meal_db.cooking_skill_ids) do
+        meal_db.ui_cooking_ids[#meal_db.ui_cooking_ids + 1] = sk
+        local t1 = meal_db.by_table[1] and meal_db.by_table[1][sk] ~= nil
+        local t2 = meal_db.by_table[2] and meal_db.by_table[2][sk] ~= nil
+        local tag = ""
+        if t1 and not t2 then
+            tag = T(" [仅表1]", " [Tbl1]")
+        elseif t2 and not t1 then
+            tag = T(" [仅表2]", " [Tbl2]")
+        end
+        meal_db.ui_cooking_labels[#meal_db.ui_cooking_labels + 1] = string.format("%s [%d]%s", meal_db.skill_names[sk] or ("Skill_" .. sk), sk, tag)
+    end
+
+    meal_db.ui_all_ids = { 0 }
+    meal_db.ui_all_labels = { default_label }
+    for _, sk in ipairs(meal_db.all_skill_ids) do
+        meal_db.ui_all_ids[#meal_db.ui_all_ids + 1] = sk
+        local tag = meal_db.any_cooking_cdata[sk] and "" or T(" [村落/大餐表]", " [Feast Tbl]")
+        meal_db.ui_all_labels[#meal_db.ui_all_labels + 1] = string.format("%s [%d]%s", meal_db.skill_names[sk] or ("Skill_" .. sk), sk, tag)
+    end
+end
 
 local function init_meal_db()
     if meal_db.initialized then return true end
@@ -182,11 +270,10 @@ local function init_meal_db()
         if not dining then return end
 
         -- 1. Read MealSkillData descriptions
-        local ms_data = dining:get_field("_MealSkill")
-        if ms_data and ms_data._Values then
-            local arr = ms_data._Values
-            for i = 0, arr:get_size() - 1 do
-                local d = arr:get_element(i)
+        local ms_arr = get_excel_values(dining:get_field("_MealSkill"))
+        if ms_arr then
+            for i = 0, ms_arr:get_size() - 1 do
+                local d = ms_arr:get_element(i)
                 if d then
                     local ok_s, sk = pcall(function() return d:call("get_MealSkill()") end)
                     if ok_s and type(sk) == "number" and sk > 0 then
@@ -204,8 +291,8 @@ local function init_meal_db()
 
         -- 2. Discover which RANDOM_SKILL_TBL_Fixed table IDs are referenced by self-cooking (MealData & FoodData)
         local function scan_random_tables(excel_ud, label)
-            if not excel_ud or not excel_ud._Values then return end
-            local arr = excel_ud._Values
+            local arr = get_excel_values(excel_ud)
+            if not arr then return end
             for i = 0, arr:get_size() - 1 do
                 local d = arr:get_element(i)
                 if d then
@@ -237,13 +324,12 @@ local function init_meal_db()
         end
 
         -- 3. Read all rows from MealSkillRandomTable
-        local rtbl = dining:get_field("_MealSkillRandomTable")
-        if not rtbl or not rtbl._Values then
+        local arr = get_excel_values(dining:get_field("_MealSkillRandomTable"))
+        if not arr then
             meal_db.last_error = "_MealSkillRandomTable._Values missing"
             return
         end
 
-        local arr = rtbl._Values
         local cnt = arr:get_size()
         local skill_tbl_sets = {}
 
@@ -290,29 +376,7 @@ local function init_meal_db()
         table.sort(meal_db.cooking_skill_ids)
         table.sort(meal_db.all_skill_ids)
 
-        local default_label = T("（保持原版随机）", "(Keep Vanilla Random)")
-        meal_db.ui_cooking_ids = { 0 }
-        meal_db.ui_cooking_labels = { default_label }
-        for _, sk in ipairs(meal_db.cooking_skill_ids) do
-            meal_db.ui_cooking_ids[#meal_db.ui_cooking_ids + 1] = sk
-            local t1 = meal_db.by_table[1] and meal_db.by_table[1][sk] ~= nil
-            local t2 = meal_db.by_table[2] and meal_db.by_table[2][sk] ~= nil
-            local tag = ""
-            if t1 and not t2 then
-                tag = T(" [仅表1]", " [Tbl1]")
-            elseif t2 and not t1 then
-                tag = T(" [仅表2]", " [Tbl2]")
-            end
-            meal_db.ui_cooking_labels[#meal_db.ui_cooking_labels + 1] = string.format("%s [%d]%s", meal_db.skill_names[sk] or ("Skill_" .. sk), sk, tag)
-        end
-
-        meal_db.ui_all_ids = { 0 }
-        meal_db.ui_all_labels = { default_label }
-        for _, sk in ipairs(meal_db.all_skill_ids) do
-            meal_db.ui_all_ids[#meal_db.ui_all_ids + 1] = sk
-            local tag = meal_db.any_cooking_cdata[sk] and "" or T(" [村落/大餐表]", " [Feast Tbl]")
-            meal_db.ui_all_labels[#meal_db.ui_all_labels + 1] = string.format("%s [%d]%s", meal_db.skill_names[sk] or ("Skill_" .. sk), sk, tag)
-        end
+        refresh_meal_ui_labels()
 
         meal_db.initialized = true
         meal_db.last_error = nil
@@ -377,6 +441,69 @@ local function meal_has_skill(meal_effect, skill_id)
         return false
     end)
     return ok_e and has_e or false
+end
+
+-- Same-family Small/Large meal skill mutex pairs (Defense 1/2, Body 3/4, Evade 5/6, Guts 7/8, Uneven 9/10)
+local SKILL_MUTEX_PAIR = {
+    [1] = 2, [2] = 1,
+    [3] = 4, [4] = 3,
+    [5] = 6, [6] = 5,
+    [7] = 8, [8] = 7,
+    [9] = 10, [10] = 9,
+}
+
+local function get_thread_key()
+    if type(sdk.get_thread_context) == "function" then
+        local ok, ptr = pcall(sdk.get_thread_context)
+        if ok and ptr ~= nil then
+            local ok2, n = pcall(sdk.to_int64, ptr)
+            if ok2 and type(n) == "number" and n ~= 0 then
+                return n
+            end
+        end
+    end
+    return "main"
+end
+
+-- Per-thread active addRandomTableParam stack (safe across nested hooks; REF isolates hook storage per hook!)
+local active_rand_table_stack = {}
+
+local function push_rand_table(meal_addr, tbl_fixed)
+    local tid = get_thread_key()
+    local stack = active_rand_table_stack[tid]
+    if not stack then
+        stack = {}
+        active_rand_table_stack[tid] = stack
+    end
+    stack[#stack + 1] = { meal_addr = meal_addr, tbl_fixed = tbl_fixed }
+    return tid
+end
+
+local function pop_rand_table(tid)
+    local stack = active_rand_table_stack[tid]
+    if not stack then return end
+    stack[#stack] = nil
+    if #stack == 0 then
+        active_rand_table_stack[tid] = nil
+    end
+end
+
+local function peek_rand_table(meal_addr)
+    local tid = get_thread_key()
+    local stack = active_rand_table_stack[tid]
+    if not stack or #stack == 0 then return nil end
+    local top = stack[#stack]
+    if top and top.meal_addr == meal_addr then
+        return top.tbl_fixed
+    end
+    return nil
+end
+
+local function meal_has_skill_or_mutex(meal_effect, skill_id)
+    if meal_has_skill(meal_effect, skill_id) then return true end
+    local pair = SKILL_MUTEX_PAIR[skill_id]
+    if pair and meal_has_skill(meal_effect, pair) then return true end
+    return false
 end
 
 local function find_legal_cdata(tbl_fixed, skill_id)
@@ -482,41 +609,56 @@ install_hook(
     nil
 )
 
--- Capture exact RANDOM_SKILL_TBL_Fixed table ID on addRandomTableParam
+install_hook(
+    "app.cMealEffect",
+    "copyFrom(app.net_packet.cPlMealEffect)",
+    function(args)
+        local me = safe_to_managed(args[2])
+        if not me then return end
+        meal_sessions[me:get_address()] = {
+            slots_done = 0,
+            used_choices = {},
+            is_custom_cook = false,
+        }
+    end,
+    nil
+)
+
+-- Capture exact RANDOM_SKILL_TBL_Fixed table ID on addRandomTableParam using a per-thread stack.
+-- NOTE (P2-5): NEVER increment slots_done here and NEVER pass cross-hook state via thread.get_hook_storage(),
+-- because REFramework allocates a separate hook storage table for each nested hook call.
 install_hook(
     "app.cMealEffect",
     "addRandomTableParam(app.MealDef.RANDOM_SKILL_TBL_Fixed)",
     function(args)
         local st = thread.get_hook_storage()
-        st["rand_ctx"] = nil
+        if st then st["rt_tid"] = nil end
         local me = safe_to_managed(args[2])
         local tbl_fixed = to_int32(args[3])
         if not me or not tbl_fixed then return end
 
         local addr = me:get_address()
         local sess = meal_sessions[addr]
-        if not sess then
-            -- Fallback if addRandomTableParam was called on a cMealEffect initialized elsewhere
-            sess = { slots_done = 0, used_choices = {}, is_custom_cook = true }
-            meal_sessions[addr] = sess
+        if not sess or not sess.is_custom_cook then
+            return -- Unknown source or non-self-cook meal: do NOT default to custom cook!
         end
-        sess.slots_done = sess.slots_done + 1
-        st["rand_ctx"] = {
-            meal_effect = me,
-            tbl_fixed = tbl_fixed,
-            slot_idx = sess.slots_done,
-            sess = sess,
-        }
-        log_debug(string.format("[addRandomTableParam] slot=%d tbl_fixed=%d custom=%s", sess.slots_done, tbl_fixed, tostring(sess.is_custom_cook)))
+        local tid = push_rand_table(addr, tbl_fixed)
+        if st then st["rt_tid"] = tid end
+        log_debug(string.format("[addRandomTableParam] pushed tbl_fixed=%d for cMealEffect 0x%X", tbl_fixed, addr))
     end,
     function(retval)
         local st = thread.get_hook_storage()
-        st["rand_ctx"] = nil
+        local tid = st and st["rt_tid"] or nil
+        if st then st["rt_tid"] = nil end
+        if tid then
+            pop_rand_table(tid)
+        end
         return retval
     end
 )
 
--- Intercept addRandomData(MealSkillRandomTable.cData) and replace args[3] cleanly with native cData
+-- Intercept addRandomData(MealSkillRandomTable.cData) and replace args[3] cleanly with native cData.
+-- Counts slots_done STRICTLY ONCE here whether addRandomTableParam was inlined or nested.
 install_hook(
     "app.cMealEffect",
     "addRandomData(app.user_data.MealSkillRandomTable.cData)",
@@ -524,33 +666,23 @@ install_hook(
         if not config.enabled then return end
         if not init_meal_db() then return end
 
-        local st = thread.get_hook_storage()
-        local rctx = st["rand_ctx"]
         local me = safe_to_managed(args[2])
         local orig_cdata = safe_to_managed(args[3])
         if not me then return end
 
-        local sess = (rctx and rctx.sess) or meal_sessions[me:get_address()]
-        if not sess then
-            sess = { slots_done = 0, used_choices = {}, is_custom_cook = true }
-            meal_sessions[me:get_address()] = sess
-        end
-        if not sess.is_custom_cook then
-            return -- Do not alter NPC village / lobby feasts
+        local addr = me:get_address()
+        local sess = meal_sessions[addr]
+        if not sess or not sess.is_custom_cook then
+            return -- Unknown source or village/lobby/net meal: keep vanilla untouched!
         end
 
-        local tbl_fixed = rctx and rctx.tbl_fixed or nil
+        local tbl_fixed = peek_rand_table(addr)
         if not tbl_fixed and orig_cdata then
             tbl_fixed = unbox_int(orig_cdata:get_field("_RandomTable"))
         end
-        -- Note: addRandomTableParam is frequently inlined by the compiler, so track slot index right here in addRandomData
-        local slot_idx
-        if rctx and rctx.slot_idx then
-            slot_idx = rctx.slot_idx
-        else
-            sess.slots_done = (sess.slots_done or 0) + 1
-            slot_idx = sess.slots_done
-        end
+
+        sess.slots_done = (sess.slots_done or 0) + 1
+        local slot_idx = sess.slots_done
 
         local orig_skill = 0
         if orig_cdata then
@@ -589,8 +721,8 @@ install_hook(
             local want = item.skill or 0
             local already_used = sess and sess.used_choices[item.idx]
             if want > 0 and not already_used then
-                if meal_has_skill(me, want) then
-                    if order_i == 1 then reason = "conflict_already_active" end
+                if meal_has_skill_or_mutex(me, want) then
+                    if order_i == 1 then reason = "conflict_already_active_or_mutex" end
                 else
                     local cdata, rsn = find_legal_cdata(tbl_fixed, want)
                     if cdata then
@@ -657,6 +789,12 @@ init_meal_db()
 -- ImGui UI
 --------------------------------------------------------------------------------
 local show_diag = false
+local LANG_ITEMS = { "Auto (EN fallback)", "English", "中文 (NotoSansSC)" }
+local LANG_VALUES = { "auto", "en", "zh" }
+local function lang_to_idx(val)
+    for i, v in ipairs(LANG_VALUES) do if v == val then return i end end
+    return 1
+end
 
 local function find_combo_index(id_list, skill_id)
     for idx, val in ipairs(id_list) do
@@ -666,7 +804,11 @@ local function find_combo_index(id_list, skill_id)
 end
 
 re.on_draw_ui(function()
-    if ui_font then imgui.push_font(ui_font) end
+    ensure_font_probed()
+    local pushed = false
+    if use_zh_ui() and ui_font ~= nil then
+        pushed = pcall(imgui.push_font, ui_font)
+    end
 
     local title = T(
         "自选烹饪随机猫饭技能 (Custom Random Meal Skills) v" .. VERSION,
@@ -687,6 +829,7 @@ re.on_draw_ui(function()
             imgui.text(T("餐食数据表：等待进入游戏加载...", "Meal tables: Waiting for game..."))
             if meal_db.last_error then imgui.text("Error: " .. meal_db.last_error) end
         else
+            refresh_meal_ui_labels()
             local id_list = config.allow_all_random_tables_in_ui and meal_db.ui_all_ids or meal_db.ui_cooking_ids
             local labels  = config.allow_all_random_tables_in_ui and meal_db.ui_all_labels or meal_db.ui_cooking_labels
 
@@ -765,6 +908,13 @@ re.on_draw_ui(function()
             local c_dbg, v_dbg = imgui.checkbox(T("输出调试日志", "Debug Logging"), config.debug_log)
             if c_dbg then config.debug_log = v_dbg; changed = true end
 
+            local cl, li = imgui.combo(
+                T("界面语言 / UI Language", "UI Language"),
+                lang_to_idx(config.ui_lang),
+                LANG_ITEMS
+            )
+            if cl and LANG_VALUES[li] then config.ui_lang = LANG_VALUES[li]; changed = true end
+
             -- Recent cooking roll logs
             if imgui.tree_node(T("最近烹饪替换记录 (" .. tostring(#recent_rolls) .. ")", "Recent Cooking Rolls (" .. tostring(#recent_rolls) .. ")")) then
                 if #recent_rolls == 0 then
@@ -784,8 +934,8 @@ re.on_draw_ui(function()
             show_diag = sd
             if show_diag then
                 imgui.text(string.format(
-                    T("  自烹饪合法池：%d 项 | 全随机表池：%d 项", "  Self-cook pool: %d | All random tables: %d"),
-                    #meal_db.cooking_skill_ids, #meal_db.all_skill_ids
+                    T("  自烹饪合法池：%d 项 | 全随机表池：%d 项 | CJKFont=%s (%s)", "  Self-cook pool: %d | All random tables: %d | CJKFont=%s (%s)"),
+                    #meal_db.cooking_skill_ids, #meal_db.all_skill_ids, tostring(cjk_font_ready), tostring(loaded_font_name or "none")
                 ))
                 for k, v in pairs(hook_status) do
                     imgui.text("  " .. k .. " => " .. v)
@@ -797,7 +947,7 @@ re.on_draw_ui(function()
         imgui.tree_pop()
     end
 
-    if ui_font then imgui.pop_font() end
+    if pushed then pcall(imgui.pop_font) end
 end)
 
-log.info(string.format("[%s] Loaded v%s (use_zh=%s)", MOD_ID, VERSION, tostring(use_zh)))
+log.info(string.format("[%s] Loaded v%s (lang=%s)", MOD_ID, VERSION, config.ui_lang))

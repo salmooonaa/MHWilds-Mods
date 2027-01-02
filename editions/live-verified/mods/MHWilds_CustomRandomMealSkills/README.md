@@ -12,12 +12,12 @@
 
 ## 特性
 - **动态读取游戏原生合法随机表**：自动从 `VariousDataManager` 读取全部 `MealData`、`FoodData` 和 `MealSkillRandomTable` 数据及游戏原生中文技能名/说明。
-- **严格合法校验**：默认开启「严格按原版食材表匹配」，自动排重（不与食材自带技能或另一槽位重复），支持双表智能配对；自动跳过村落宴请与集会所大餐；若不匹配则安全回退原版随机并在菜单提示原因。
-- **多套预设持久化**：支持保存与一键切换常用双槽位预设（配置存储在 `reframework/data/mhws_custom_random_meal_skills.json`）。
+- **严格合法校验与嵌套安全**：默认开启「严格按原版食材表匹配」，自动排重（含【大】/【小】同系互斥），支持双表智能配对；仅在实际添加槽位（`addRandomData`）计数一次，避免外层 `addRandomTableParam` 非内联嵌套时重复递增；仅响应由自炊入口（`copyFrom(MealData.cData)`）创建的餐效实例，自动跳过未知来源、村落宴请与集会所大餐。
+- **多套预设持久化与语言切换**：支持保存与一键切换常用双槽位预设（配置存储在 `reframework/data/mhws_custom_random_meal_skills.json`）；缺中文字体时默认英文，支持手动切换界面语言。
 
 ## 安装方式（Fluffy Mod Manager）
 1. 确保游戏根目录已安装匹配当前版本的 **REFramework (`dinput8.dll`)**。
-2. 直接将 `MHWilds_CustomRandomMealSkills_v1.0.2.zip` 拖入 **Fluffy Mod Manager** 窗口并启用即可。
+2. 直接将 `MHWilds_CustomRandomMealSkills_v1.0.3.zip` 拖入 **Fluffy Mod Manager** 窗口并启用即可。
 
 ---
 

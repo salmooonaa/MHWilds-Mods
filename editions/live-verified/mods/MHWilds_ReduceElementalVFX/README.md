@@ -11,8 +11,9 @@
   3. **加速消散 (`PlaySpeed 1.0x ~ 3.0x`)**：加快属性粒子与残留烟雾消散，不遮挡怪物动作；
   4. **高频连击节流 (`Throttle ms`)**：防止双刀、弓、属性贯通弹等高频多段命中时粒子层层叠加闪瞎屏幕；
   5. **完全屏蔽模式**：可直接将属性命中粒子完全关闭（仅保留物理打击感）。
-- **内置训练场抓包日志**：可一键开启实时捕捉当前触发的 `EffectID_Hit` / `EffectID_Common` 名称，方便后续精细定制。
+- **调用参数隔离与纯视觉安全**：修改 `cEffectOverwriteParams` 前先保存原始 `_Scale` 与 `_BitFlag`，POST 中立即还原，避免调用方复用参数对象时产生标志位残留或与其他特效 Mod 互相污染；循环特效容器（`playEffectLoop`）永不返回空句柄；联机时同样作用于队友的对应属性特效。
+- **内置训练场抓包日志与语言切换**：可一键开启实时捕捉当前触发的 `EffectID_Hit` / `EffectID_Common` 名称；缺中文字体时默认英文，支持手动切换语言。
 
 ## 安装方式（Fluffy Mod Manager）
 1. 确保游戏根目录已安装匹配当前版本的 **REFramework (`dinput8.dll`)**。
-2. 直接将 `.zip` 压缩包拖入 **Fluffy Mod Manager** 窗口并启用即可。
+2. 直接将 `MHWilds_ReduceElementalVFX_v1.0.2.zip` 拖入 **Fluffy Mod Manager** 窗口并启用即可。

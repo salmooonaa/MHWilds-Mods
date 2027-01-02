@@ -1,12 +1,15 @@
 -- MHWilds_UnlockAllLayeredArmor
--- Non-destructive runtime hook unlocking all valid Hunter Layered Armor,
+-- Scoped runtime hook unlocking regular, non-DLC Hunter Layered Armor,
 -- Palico (Otomo) Layered Armor & Weapon, and Hunter Layered Weapons
--- without crafting base equipment or mutating save-file unlock bitflags.
+-- without crafting base equipment.
+-- Preserves native ownership / entitlement checks for all paid DLC and unknown entries.
+-- Avoids mutating save ownership bitsets for Hunter Armor & Otomo; any temporary
+-- weapon-list bit flip verifies original state and readback restoration with circuit-breaker.
 -- Standalone REFramework Lua script (no external library dependencies).
 
 local MOD_ID = "mhws_unlock_all_layered"
 local CONFIG_PATH = MOD_ID .. ".json"
-local VERSION = "1.0.4"
+local VERSION = "1.0.5"
 
 --------------------------------------------------------------------------------
 -- Configuration
@@ -17,6 +20,7 @@ local config = {
     unlock_otomo_outer = true,
     unlock_hunter_weapon = true,
     prevent_unowned_strip = true,
+    ui_lang = "auto", -- "auto" (English unless verified CJK font), "en", "zh"
     debug_log = false,
 }
 
@@ -29,7 +33,13 @@ local function load_config()
     if ok and type(loaded) == "table" then
         for k, v in pairs(loaded) do
             if config[k] ~= nil and type(v) == type(config[k]) then
-                config[k] = v
+                if k == "ui_lang" then
+                    if v == "auto" or v == "en" or v == "zh" then
+                        config[k] = v
+                    end
+                else
+                    config[k] = v
+                end
             end
         end
     else
@@ -40,7 +50,7 @@ end
 load_config()
 
 --------------------------------------------------------------------------------
--- CJK Font Loader (reuses existing NotoSansSC font, falls back to English)
+-- Reliable CJK Font Loader (verifies real glyph width; never assumes index 0 == CJK)
 --------------------------------------------------------------------------------
 local CJK_RANGES = {
     0x0020, 0x00FF,
@@ -51,28 +61,72 @@ local CJK_RANGES = {
     0,
 }
 
+local FONT_CANDIDATES = { "NotoSansSC-Regular.otf", "NotoSansSC-Bold.otf" }
+local font_candidates_loaded = {}
+local font_probe_attempts = 0
 local ui_font = nil
-local use_zh = false
+local cjk_font_ready = false
+local loaded_font_name = nil
 
 do
-    if type(imgui.load_font) == "function" then
-        for _, fname in ipairs({ "NotoSansSC-Regular.otf", "NotoSansSC-Bold.otf" }) do
+    if imgui and type(imgui.load_font) == "function" then
+        for _, fname in ipairs(FONT_CANDIDATES) do
             local ok, f = pcall(imgui.load_font, fname, 18, CJK_RANGES)
-            if ok and f then
-                ui_font = f
-                use_zh = true
-                break
+            if ok and type(f) == "number" and f >= 0 then
+                font_candidates_loaded[#font_candidates_loaded + 1] = { name = fname, id = f }
             end
         end
     end
 end
 
+local function font_renders_cjk(font_id)
+    if not imgui or type(imgui.push_font) ~= "function" or type(imgui.pop_font) ~= "function"
+        or type(imgui.calc_text_size) ~= "function" then
+        return false
+    end
+    local ok, is_cjk = pcall(function()
+        imgui.push_font(font_id)
+        local ok2, res = pcall(function()
+            local s_cjk = imgui.calc_text_size("怪物猎人荒野")
+            local s_q   = imgui.calc_text_size("??????")
+            local w_cjk = s_cjk and (s_cjk.x or s_cjk[1]) or 0
+            local w_q   = s_q   and (s_q.x   or s_q[1])   or 0
+            return type(w_cjk) == "number" and type(w_q) == "number"
+                and w_cjk > 0 and w_q > 0
+                and math.abs(w_cjk - w_q) > 2.0
+                and w_cjk > w_q * 1.2
+        end)
+        pcall(imgui.pop_font)
+        return ok2 and res == true
+    end)
+    return ok and is_cjk == true
+end
+
+local function ensure_font_probed()
+    if cjk_font_ready or font_probe_attempts >= 3 then return end
+    font_probe_attempts = font_probe_attempts + 1
+    for _, cand in ipairs(font_candidates_loaded) do
+        if font_renders_cjk(cand.id) then
+            ui_font = cand.id
+            cjk_font_ready = true
+            loaded_font_name = cand.name
+            return
+        end
+    end
+end
+
+local function use_zh_ui()
+    if config.ui_lang == "en" then return false end
+    if config.ui_lang == "zh" then return true end
+    return cjk_font_ready
+end
+
 local function T(zh, en)
-    return use_zh and zh or en
+    return use_zh_ui() and zh or en
 end
 
 --------------------------------------------------------------------------------
--- Cached SDK Methods & Safe Helpers
+-- Cached SDK Methods, Constants & Safe Helpers
 --------------------------------------------------------------------------------
 local function find_method(type_name, sig)
     local td = sdk.find_type_definition(type_name)
@@ -81,6 +135,58 @@ local function find_method(type_name, sig)
     return ok and m or nil
 end
 
+local function find_enum_const(type_name, field_name, fallback)
+    local td = sdk.find_type_definition(type_name)
+    if not td then return fallback end
+    local ok_f, f = pcall(td.get_field, td, field_name)
+    if not ok_f or not f then return fallback end
+    local ok_v, v = pcall(f.get_data, f, nil)
+    if ok_v and type(v) == "number" then return v end
+    return fallback
+end
+
+local function build_fixed_to_runtime_map(runtime_type, fixed_type)
+    local map = {}
+    local td_r = sdk.find_type_definition(runtime_type)
+    local td_f = sdk.find_type_definition(fixed_type)
+    if not td_r or not td_f then return map, 0 end
+    local ok_fs, fields = pcall(td_r.get_fields, td_r)
+    if not ok_fs or not fields then return map, 0 end
+    local count = 0
+    for _, fr in ipairs(fields) do
+        local ok_st, is_st = pcall(fr.is_static, fr)
+        if ok_st and is_st then
+            local ok_n, name = pcall(fr.get_name, fr)
+            if ok_n and type(name) == "string" and name ~= "value__" and name ~= "MAX" then
+                local ok_ff, ff = pcall(td_f.get_field, td_f, name)
+                if ok_ff and ff then
+                    local ok_rv, rv = pcall(fr.get_data, fr, nil)
+                    local ok_fv, fv = pcall(ff.get_data, ff, nil)
+                    if ok_rv and ok_fv and type(rv) == "number" and type(fv) == "number" then
+                        map[fv] = rv
+                        count = count + 1
+                    end
+                end
+            end
+        end
+    end
+    return map, count
+end
+
+local E = {
+    SERIES_CLEAR     = find_enum_const("app.ArmorDef.SERIES", "ID_000", 1),
+    GENDER_MALE      = find_enum_const("app.CharacterDef.GENDER", "MALE", 0),
+    GENDER_FEMALE    = find_enum_const("app.CharacterDef.GENDER", "FEMALE", 1),
+    VARIETY_BOTH     = find_enum_const("app.ArmorDef.MODEL_VARIETY_Fixed", "BOTH", 0),
+    VARIETY_ONLY_M   = find_enum_const("app.ArmorDef.MODEL_VARIETY_Fixed", "ONLY02", 1),
+    VARIETY_ONLY_F   = find_enum_const("app.ArmorDef.MODEL_VARIETY_Fixed", "ONLY03", 2),
+    DLC_OUTER_ARMOR  = find_enum_const("app.DLC_ITEM_TYPE", "OUTER_ARMOR", 4),
+    DLC_OTOMO_ARMOR  = find_enum_const("app.DLC_ITEM_TYPE", "OTOMO_OUTER_ARMOR", 5),
+    DLC_OUTER_WEAPON = find_enum_const("app.DLC_ITEM_TYPE", "OUTER_WEAPON", 23),
+    DLC_STATE_INVALID = find_enum_const("app.DLC_ITEM_STATE", "INVALID", -1),
+    MAX_USERS        = find_enum_const("app.SaveDataManager", "MAX_USER_SAVEDATA", 3),
+}
+
 local M_MsgGet = find_method("via.gui.message", "get(System.Guid)")
 local M_ArmorGetSeries = find_method("app.ArmorUtil", "getSeries(app.ArmorDef.SERIES_Serializable)")
 local M_ArmorGetParts  = find_method("app.ArmorUtil", "getArmorParts(app.ArmorDef.ARMOR_PARTS_Serializable)")
@@ -88,6 +194,10 @@ local M_OtGetEquipType = find_method("app.EquipUtil_Otomo", "getEquipType(app.Ot
 local M_OtGetSeries    = find_method("app.EquipUtil_Otomo", "getEquipSeries(app.OtEquipDef.EQUIP_DATA_ID_Serializable)")
 local M_OtIsArmorType  = find_method("app.EquipUtil_Otomo", "isArmorType(app.OtEquipDef.EQUIP_TYPE)")
 local M_GetOuterWpUD   = find_method("app.WeaponUtil", "getOuterWeaponUserData(app.WeaponDef.TYPE)")
+local M_GetWpDataFromWork = find_method("app.WeaponUtil", "getWeaponData(app.savedata.cEquipWork)")
+local M_GetWpTypeFromData = find_method("app.WeaponUtil", "getWeaponType(app.user_data.WeaponData.cData)")
+local M_GetWpIdFromData   = find_method("app.WeaponUtil", "getWeaponIdValueFromData(app.user_data.WeaponData.cData)")
+local M_GetWpIdFromOuter  = find_method("app.WeaponUtil", "getWeaponIdValueFromData(app.user_data.OuterWeaponData.cData, app.WeaponDef.TYPE)")
 
 -- WeaponDef.TYPE (0..13) -> cOuterWeaponFlagParam getter names
 local WEAPON_FLAG_GETTERS = {
@@ -130,10 +240,56 @@ local function to_int32(ptr)
     return v
 end
 
+local function unbox_int(v)
+    if v == nil then return nil end
+    if type(v) == "number" then return math.tointeger(v) or v end
+    local ok, mv = pcall(function() return v:get_field("m_value") end)
+    if ok and type(mv) == "number" then return math.tointeger(mv) or mv end
+    return nil
+end
+
+local function safe_to_managed(ptr)
+    if ptr == nil then return nil end
+    local ok, obj = pcall(sdk.to_managed_object, ptr)
+    return (ok and obj ~= nil) and obj or nil
+end
+
 local function is_retval_true(retval)
     if retval == nil then return false end
     local ok, v = pcall(sdk.to_int64, retval)
     return ok and (v & 0xFF) ~= 0
+end
+
+local function get_thread_key()
+    if type(sdk.get_thread_context) == "function" then
+        local ok, ptr = pcall(sdk.get_thread_context)
+        if ok and ptr ~= nil then
+            local ok2, n = pcall(sdk.to_int64, ptr)
+            if ok2 and type(n) == "number" and n ~= 0 then
+                return n
+            end
+        end
+    end
+    return "main"
+end
+
+local function get_current_save_slot()
+    local ok, slot = pcall(function()
+        local sdm = sdk.get_managed_singleton("app.SaveDataManager")
+        if not sdm then return nil end
+        return unbox_int(sdm:get_field("CurrentUserDataIndex"))
+    end)
+    if ok and type(slot) == "number" and slot >= 0 and slot < E.MAX_USERS then
+        return slot
+    end
+    return nil
+end
+
+local function is_current_save_slot(arg_slot)
+    local cur = get_current_save_slot()
+    if cur == nil then return false end
+    if arg_slot == nil or arg_slot == -1 then return true end
+    return arg_slot == cur
 end
 
 local function get_current_equip_param()
@@ -154,24 +310,258 @@ local function log_debug(msg)
 end
 
 --------------------------------------------------------------------------------
--- Dynamic Whitelist Builder (Excludes Unimplemented / Invalid Placeholder IDs)
+-- Per-Thread Operation Scope Stacks (Safe Across Nested Hooks)
+--------------------------------------------------------------------------------
+local scope_depths = {
+    hunter = {},
+    otomo = {},
+    weapon = {},
+}
+
+local function push_scope(kind)
+    local tid = get_thread_key()
+    scope_depths[kind][tid] = (scope_depths[kind][tid] or 0) + 1
+end
+
+local function pop_scope(kind)
+    local tid = get_thread_key()
+    local d = (scope_depths[kind][tid] or 0) - 1
+    if d <= 0 then
+        scope_depths[kind][tid] = nil
+    else
+        scope_depths[kind][tid] = d
+    end
+end
+
+local function in_scope(kind)
+    local tid = get_thread_key()
+    return (scope_depths[kind][tid] or 0) > 0
+end
+
+--------------------------------------------------------------------------------
+-- Live DLC Service Entitlement Verification (Fail-Closed for Paid/Unknown DLC)
+--------------------------------------------------------------------------------
+local function get_dlc_module_if_ready(dlc_item_type)
+    local ok, dlc = pcall(function()
+        local gui = sdk.get_managed_singleton("app.GUIManager")
+        if not gui then return nil end
+        local mod = gui:get_field("<DLC>k__BackingField")
+        if not mod then
+            local ok_g, m2 = pcall(function() return gui:call("get_DLC()") end)
+            if ok_g then mod = m2 end
+        end
+        if not mod then return nil end
+        local links = mod:get_field("_Links")
+        if not links then return nil end
+        local sz = links:get_size()
+        if type(sz) ~= "number" or dlc_item_type < 0 or dlc_item_type >= sz then
+            return nil
+        end
+        local dict = links:get_element(dlc_item_type)
+        if not dict then return nil end
+        return mod
+    end)
+    return (ok and dlc) or nil
+end
+
+local function is_confirmed_non_dlc_int(dlc_item_type, item_id)
+    if type(item_id) ~= "number" then return false end
+    local dlc = get_dlc_module_if_ready(dlc_item_type)
+    if not dlc then return false end -- Fail-closed when DLC service is unavailable
+
+    local ok_l, is_dlc = pcall(function()
+        return dlc:call("isDlcItem(app.DLC_ITEM_TYPE, System.Int32)", dlc_item_type, item_id)
+    end)
+    if not ok_l or is_dlc ~= false then
+        return false
+    end
+
+    local ok_s, st = pcall(function()
+        return dlc:call("getDlcItemState(app.DLC_ITEM_TYPE, System.Int32)", dlc_item_type, item_id)
+    end)
+    st = ok_s and unbox_int(st) or nil
+    return st == E.DLC_STATE_INVALID
+end
+
+local function is_confirmed_non_dlc_weapon(wp_type, outer_id)
+    if type(wp_type) ~= "number" or type(outer_id) ~= "number" then return false end
+    local dlc = get_dlc_module_if_ready(E.DLC_OUTER_WEAPON)
+    if not dlc then return false end -- Fail-closed when DLC service is unavailable
+
+    local ok_s, st = pcall(function()
+        return dlc:call(
+            "getDlcItemState(app.DLC_ITEM_TYPE, app.WeaponDef.TYPE, app.WeaponDef.OuterWeaponId)",
+            E.DLC_OUTER_WEAPON, wp_type, outer_id
+        )
+    end)
+    st = ok_s and unbox_int(st) or nil
+    return st == E.DLC_STATE_INVALID
+end
+
+--------------------------------------------------------------------------------
+-- Dynamic Whitelist Builder (Excludes Invalid Placeholders AND All Paid DLC)
 --------------------------------------------------------------------------------
 local wl = {
     initialized = false,
-    hunter_armor = {},          -- [series * 16 + parts] = true
+    last_save_slot = nil,
+    hunter_armor_ready = false,
+    hunter_armor = {},          -- [series * 32 + parts * 2 + gender] = true
     hunter_armor_count = 0,
+    paid_hunter_series = {},
+    paid_hunter_count = 0,
+
+    otomo_ready = false,
     otomo_armor = {},           -- [equipType * 10000 + dataId] = true
     otomo_armor_count = 0,
     otomo_weapon = {},          -- [dataId] = true
     otomo_weapon_count = 0,
+    paid_otomo_ids = {},
+    paid_otomo_count = 0,
+
+    hunter_weapon_ready = false,
     hunter_weapon = {},         -- [wpType * 10000 + outerId] = true
     hunter_weapon_by_type = {}, -- [wpType] = { outerId1, outerId2, ... }
+    hunter_weapon_by_wpid = {}, -- [wpType * 100000 + weaponIdVal] = outerId
     hunter_weapon_count = 0,
+    paid_hunter_weapons = {},
+    paid_weapon_count = 0,
+
     last_error = nil,
 }
 
+local function reset_whitelists()
+    wl.initialized = false
+    wl.hunter_armor_ready = false
+    wl.hunter_armor = {}
+    wl.hunter_armor_count = 0
+    wl.paid_hunter_series = {}
+    wl.paid_hunter_count = 0
+    wl.otomo_ready = false
+    wl.otomo_armor = {}
+    wl.otomo_armor_count = 0
+    wl.otomo_weapon = {}
+    wl.otomo_weapon_count = 0
+    wl.paid_otomo_ids = {}
+    wl.paid_otomo_count = 0
+    wl.hunter_weapon_ready = false
+    wl.hunter_weapon = {}
+    wl.hunter_weapon_by_type = {}
+    wl.hunter_weapon_by_wpid = {}
+    wl.hunter_weapon_count = 0
+    wl.paid_hunter_weapons = {}
+    wl.paid_weapon_count = 0
+end
+
+local function get_excel_values(ud)
+    if not ud then return nil end
+    local ok, v = pcall(function() return ud:get_field("_Values") end)
+    if ok and v ~= nil then return v end
+    local ok2, v2 = pcall(function() return ud._Values end)
+    if ok2 and v2 ~= nil then return v2 end
+    return nil
+end
+
+local function load_paid_sets(setting)
+    local dlc_data = setting:get_field("_DlcLinkData")
+    if not dlc_data then return false, false, false end
+
+    local series_f2r = build_fixed_to_runtime_map("app.ArmorDef.SERIES", "app.ArmorDef.SERIES_Fixed")
+    local otomo_f2r  = build_fixed_to_runtime_map("app.OtEquipDef.EQUIP_DATA_ID", "app.OtEquipDef.EQUIP_DATA_ID_Fixed")
+    local wptype_f2r = build_fixed_to_runtime_map("app.WeaponDef.TYPE", "app.WeaponDef.TYPE_Fixed")
+    local outerw_f2r = build_fixed_to_runtime_map("app.WeaponDef.OuterWeaponId", "app.WeaponDef.OuterWeaponId_Fixed")
+
+    local ok_ha = false
+    local oa_link = dlc_data:get_field("_OuterArmor")
+    local oa_arr = get_excel_values(oa_link)
+    if oa_arr then
+        local cnt = oa_arr:get_size()
+        if type(cnt) == "number" then
+            ok_ha = true
+            for i = 0, cnt - 1 do
+                local d = oa_arr:get_element(i)
+                if d then
+                    local fval = unbox_int(d:get_field("_ArmorSeries_Fixed"))
+                    local rid = fval and series_f2r[fval] or nil
+                    if rid then
+                        if not wl.paid_hunter_series[rid] then
+                            wl.paid_hunter_series[rid] = true
+                            wl.paid_hunter_count = wl.paid_hunter_count + 1
+                        end
+                    else
+                        ok_ha = false
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    local ok_ot = false
+    local ot_link = dlc_data:get_field("_OtomoOuterArmor")
+    local ot_arr = get_excel_values(ot_link)
+    if ot_arr then
+        local cnt = ot_arr:get_size()
+        if type(cnt) == "number" then
+            ok_ot = true
+            for i = 0, cnt - 1 do
+                local d = ot_arr:get_element(i)
+                if d then
+                    local fval = unbox_int(d:get_field("_OtEquipDataId_Fixed"))
+                    local rid = fval and otomo_f2r[fval] or nil
+                    if rid then
+                        if not wl.paid_otomo_ids[rid] then
+                            wl.paid_otomo_ids[rid] = true
+                            wl.paid_otomo_count = wl.paid_otomo_count + 1
+                        end
+                    else
+                        ok_ot = false
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    local ok_wp = false
+    local wp_link = dlc_data:get_field("_OuterWeapon")
+    local wp_arr = get_excel_values(wp_link)
+    if wp_arr then
+        local cnt = wp_arr:get_size()
+        if type(cnt) == "number" then
+            ok_wp = true
+            for i = 0, cnt - 1 do
+                local d = wp_arr:get_element(i)
+                if d then
+                    local wf = unbox_int(d:get_field("_WeaponType_Fixed"))
+                    local of = unbox_int(d:get_field("_OuterWeaponId_Fixed"))
+                    local wt = wf and wptype_f2r[wf] or nil
+                    local oi = of and outerw_f2r[of] or nil
+                    if wt ~= nil and oi ~= nil then
+                        local key = wt * 10000 + oi
+                        if not wl.paid_hunter_weapons[key] then
+                            wl.paid_hunter_weapons[key] = true
+                            wl.paid_weapon_count = wl.paid_weapon_count + 1
+                        end
+                    else
+                        ok_wp = false
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    return ok_ha, ok_ot, ok_wp
+end
+
 local function build_whitelists()
+    local cur_slot = get_current_save_slot()
+    if cur_slot ~= nil and wl.last_save_slot ~= nil and wl.last_save_slot ~= cur_slot then
+        reset_whitelists()
+    end
     if wl.initialized then return true end
+    wl.last_save_slot = cur_slot
+
     local ok, err = pcall(function()
         local vdm = sdk.get_managed_singleton("app.VariousDataManager")
         if not vdm then return end
@@ -179,91 +569,151 @@ local function build_whitelists()
         if not setting then return end
         local equip_setting = setting:get_field("_EquipDatas")
         if not equip_setting then
-            wl.last_error = "_EquipDatas field not found on VariousDataManager._Setting"
+            wl.last_error = "_EquipDatas field not found"
             return
         end
 
-        -- 1. Hunter Outer Armor (app.user_data.OuterArmorData)
-        local oa_data = equip_setting:get_field("_OuterArmorData")
-        if oa_data and oa_data._Values then
-            local arr = oa_data._Values
-            local cnt = arr:get_size()
+        local ok_ha_dlc, ok_ot_dlc, ok_wp_dlc = load_paid_sets(setting)
+
+        -- Optional ArmorSeriesData map for model variety (male-only / female-only / both)
+        local series_variety = {}
+        local as_arr = get_excel_values(equip_setting:get_field("_ArmorSeriesData"))
+        if as_arr then
+            local cnt = as_arr:get_size()
             for i = 0, cnt - 1 do
-                local d = arr:get_element(i)
+                local d = as_arr:get_element(i)
                 if d then
-                    local s_ser = d:call("get_Series()")
-                    local p_ser = d:call("get_PartsType()")
+                    local s_ser = d:get_field("_Series")
+                    local mv_ser = d:get_field("_ModelVariety")
                     local series = (s_ser and M_ArmorGetSeries) and M_ArmorGetSeries:call(nil, s_ser) or nil
-                    local parts  = (p_ser and M_ArmorGetParts) and M_ArmorGetParts:call(nil, p_ser) or nil
-                    if type(series) == "number" and series > 0 and type(parts) == "number" and parts >= 0 then
-                        local nm_m = read_guid_text(d:call("get_NameMale()"))
-                        local nm_f = read_guid_text(d:call("get_NameFemale()"))
-                        if is_valid_text(nm_m) or is_valid_text(nm_f) then
-                            local key = series * 16 + parts
-                            if not wl.hunter_armor[key] then
-                                wl.hunter_armor[key] = true
-                                wl.hunter_armor_count = wl.hunter_armor_count + 1
-                            end
-                        end
+                    local mv_val = mv_ser and unbox_int(mv_ser:get_field("_Value")) or nil
+                    if type(series) == "number" and series > 0 and mv_val ~= nil then
+                        series_variety[series] = mv_val
                     end
                 end
             end
         end
 
-        -- 2. Otomo (Palico) Outer Armor & Weapon (app.user_data.OtomoOuterArmorData)
-        local ot_data = equip_setting:get_field("_OtomoOuterArmorData")
-        if ot_data and ot_data._Values then
-            local arr = ot_data._Values
-            local cnt = arr:get_size()
-            for i = 0, cnt - 1 do
-                local d = arr:get_element(i)
-                if d then
-                    local eq_ser = d:call("get_EquipType()")
-                    local id_ser = d:call("get_Series()")
-                    local eq_type = (eq_ser and M_OtGetEquipType) and M_OtGetEquipType:call(nil, eq_ser) or nil
-                    local data_id = (id_ser and M_OtGetSeries) and M_OtGetSeries:call(nil, id_ser) or nil
-                    if type(eq_type) == "number" and type(data_id) == "number" and data_id > 0 then
-                        local nm = read_guid_text(d:call("get_Name()"))
-                        if is_valid_text(nm) then
-                            local is_armor = M_OtIsArmorType and M_OtIsArmorType:call(nil, eq_type) or false
-                            if is_armor then
-                                local key = eq_type * 10000 + data_id
-                                if not wl.otomo_armor[key] then
-                                    wl.otomo_armor[key] = true
-                                    wl.otomo_armor_count = wl.otomo_armor_count + 1
+        -- 1. Hunter Outer Armor (regular, non-DLC, per-gender validated)
+        if ok_ha_dlc then
+            local oa_arr = get_excel_values(equip_setting:get_field("_OuterArmorData"))
+            if oa_arr then
+                local cnt = oa_arr:get_size()
+                for i = 0, cnt - 1 do
+                    local d = oa_arr:get_element(i)
+                    if d then
+                        local s_ser = d:call("get_Series()")
+                        local p_ser = d:call("get_PartsType()")
+                        local series = (s_ser and M_ArmorGetSeries) and M_ArmorGetSeries:call(nil, s_ser) or nil
+                        local parts  = (p_ser and M_ArmorGetParts) and M_ArmorGetParts:call(nil, p_ser) or nil
+                        local idx_val = unbox_int(d:get_field("_Index"))
+                        local data_val = unbox_int(d:get_field("_DataValue"))
+                        if type(series) == "number" and series > E.SERIES_CLEAR
+                            and not wl.paid_hunter_series[series]
+                            and type(parts) == "number" and parts >= 0 and parts < 5
+                            and (idx_val == nil or idx_val >= 0)
+                            and (data_val == nil or data_val > 0) then
+                            local ok_gm, gm = pcall(function() return d:call("get_NameMale()") end)
+                            local ok_gf, gf = pcall(function() return d:call("get_NameFemale()") end)
+                            local nm_m = read_guid_text((ok_gm and gm) or d:get_field("_NameMale"))
+                            local nm_f = read_guid_text((ok_gf and gf) or d:get_field("_NameFemale"))
+                            local mv = series_variety[series]
+                            local allow_m = (mv == nil or mv ~= E.VARIETY_ONLY_F) and is_valid_text(nm_m)
+                            local allow_f = (mv == nil or mv ~= E.VARIETY_ONLY_M) and is_valid_text(nm_f)
+                            if allow_m then
+                                local k = series * 32 + parts * 2 + E.GENDER_MALE
+                                if not wl.hunter_armor[k] then
+                                    wl.hunter_armor[k] = true
+                                    wl.hunter_armor_count = wl.hunter_armor_count + 1
                                 end
-                            else
-                                if not wl.otomo_weapon[data_id] then
-                                    wl.otomo_weapon[data_id] = true
-                                    wl.otomo_weapon_count = wl.otomo_weapon_count + 1
+                            end
+                            if allow_f then
+                                local k = series * 32 + parts * 2 + E.GENDER_FEMALE
+                                if not wl.hunter_armor[k] then
+                                    wl.hunter_armor[k] = true
+                                    wl.hunter_armor_count = wl.hunter_armor_count + 1
                                 end
                             end
                         end
                     end
                 end
+                if wl.hunter_armor_count > 0 then
+                    wl.hunter_armor_ready = true
+                end
             end
         end
 
-        -- 3. Hunter Outer Weapons (app.user_data.OuterWeaponData per weapon type 0..13)
-        if M_GetOuterWpUD then
+        -- 2. Otomo Outer Armor & Weapon (regular, non-DLC)
+        if ok_ot_dlc then
+            local ot_arr = get_excel_values(equip_setting:get_field("_OtomoOuterArmorData"))
+            if ot_arr then
+                local cnt = ot_arr:get_size()
+                for i = 0, cnt - 1 do
+                    local d = ot_arr:get_element(i)
+                    if d then
+                        local eq_ser = d:call("get_EquipType()")
+                        local id_ser = d:call("get_Series()")
+                        local eq_type = (eq_ser and M_OtGetEquipType) and M_OtGetEquipType:call(nil, eq_ser) or nil
+                        local data_id = (id_ser and M_OtGetSeries) and M_OtGetSeries:call(nil, id_ser) or nil
+                        if type(eq_type) == "number" and type(data_id) == "number" and data_id > 0
+                            and not wl.paid_otomo_ids[data_id] then
+                            local ok_gn, gn = pcall(function() return d:call("get_Name()") end)
+                            local nm = read_guid_text((ok_gn and gn) or d:get_field("_Name"))
+                            if is_valid_text(nm) then
+                                local is_armor = M_OtIsArmorType and M_OtIsArmorType:call(nil, eq_type) or false
+                                if is_armor then
+                                    local key = eq_type * 10000 + data_id
+                                    if not wl.otomo_armor[key] then
+                                        wl.otomo_armor[key] = true
+                                        wl.otomo_armor_count = wl.otomo_armor_count + 1
+                                    end
+                                else
+                                    if not wl.otomo_weapon[data_id] then
+                                        wl.otomo_weapon[data_id] = true
+                                        wl.otomo_weapon_count = wl.otomo_weapon_count + 1
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+                if wl.otomo_armor_count > 0 or wl.otomo_weapon_count > 0 then
+                    wl.otomo_ready = true
+                end
+            end
+        end
+
+        -- 3. Hunter Outer Weapons (regular, non-DLC)
+        if ok_wp_dlc and M_GetOuterWpUD then
             for wp_type = 0, 13 do
                 wl.hunter_weapon_by_type[wp_type] = {}
                 local ok_u, ud = pcall(function() return M_GetOuterWpUD:call(nil, wp_type) end)
-                if ok_u and ud and ud._Values then
-                    local arr = ud._Values
-                    local cnt = arr:get_size()
+                local w_arr = (ok_u and ud) and get_excel_values(ud) or nil
+                if w_arr then
+                    local cnt = w_arr:get_size()
                     for i = 0, cnt - 1 do
-                        local d = arr:get_element(i)
+                        local d = w_arr:get_element(i)
                         if d then
                             local ok_id, outer_id = pcall(function() return d:call("get_Id()") end)
-                            if ok_id and type(outer_id) == "number" and outer_id >= 0 then
-                                local nm = read_guid_text(d:call("get_Name()"))
-                                if is_valid_text(nm) then
-                                    local key = wp_type * 10000 + outer_id
-                                    if not wl.hunter_weapon[key] then
-                                        wl.hunter_weapon[key] = true
-                                        wl.hunter_weapon_count = wl.hunter_weapon_count + 1
-                                        table.insert(wl.hunter_weapon_by_type[wp_type], outer_id)
+                            outer_id = ok_id and unbox_int(outer_id) or nil
+                            if type(outer_id) == "number" and outer_id >= 0 then
+                                local key = wp_type * 10000 + outer_id
+                                if not wl.paid_hunter_weapons[key] then
+                                    local ok_gn, gn = pcall(function() return d:call("get_Name()") end)
+                                    local nm = read_guid_text((ok_gn and gn) or d:get_field("_Name"))
+                                    if is_valid_text(nm) then
+                                        if not wl.hunter_weapon[key] then
+                                            wl.hunter_weapon[key] = true
+                                            wl.hunter_weapon_count = wl.hunter_weapon_count + 1
+                                            table.insert(wl.hunter_weapon_by_type[wp_type], outer_id)
+                                        end
+                                        if M_GetWpIdFromOuter then
+                                            local ok_wid, wid = pcall(function() return M_GetWpIdFromOuter:call(nil, d, wp_type) end)
+                                            wid = ok_wid and unbox_int(wid) or nil
+                                            if wid and wid >= 0 then
+                                                wl.hunter_weapon_by_wpid[wp_type * 100000 + wid] = outer_id
+                                            end
+                                        end
                                     end
                                 end
                             end
@@ -271,14 +721,19 @@ local function build_whitelists()
                     end
                 end
             end
+            if wl.hunter_weapon_count > 0 then
+                wl.hunter_weapon_ready = true
+            end
         end
 
-        if wl.hunter_armor_count > 0 or wl.otomo_armor_count > 0 or wl.hunter_weapon_count > 0 then
+        if wl.hunter_armor_ready or wl.otomo_ready or wl.hunter_weapon_ready then
             wl.initialized = true
             wl.last_error = nil
             log.info(string.format(
-                "[%s] Whitelists built: hunterArmor=%d, otomoArmor=%d, otomoWeapon=%d, hunterWeapon=%d",
-                MOD_ID, wl.hunter_armor_count, wl.otomo_armor_count, wl.otomo_weapon_count, wl.hunter_weapon_count
+                "[%s] Regular non-DLC whitelists built: hunterArmor=%d (exclDLC=%d), otomoArmor=%d, otomoWeapon=%d (exclDLC=%d), hunterWeapon=%d (exclDLC=%d)",
+                MOD_ID, wl.hunter_armor_count, wl.paid_hunter_count,
+                wl.otomo_armor_count, wl.otomo_weapon_count, wl.paid_otomo_count,
+                wl.hunter_weapon_count, wl.paid_weapon_count
             ))
         end
     end)
@@ -288,38 +743,119 @@ local function build_whitelists()
     return wl.initialized
 end
 
+local function is_eligible_hunter_armor(series, parts, gender)
+    if not (wl.hunter_armor_ready and type(series) == "number" and type(parts) == "number" and type(gender) == "number") then
+        return false
+    end
+    if gender ~= E.GENDER_MALE and gender ~= E.GENDER_FEMALE then return false end
+    if parts < 0 or parts >= 5 or series <= E.SERIES_CLEAR then return false end
+    if wl.paid_hunter_series[series] then return false end
+    if not wl.hunter_armor[series * 32 + parts * 2 + gender] then return false end
+    return is_confirmed_non_dlc_int(E.DLC_OUTER_ARMOR, series)
+end
+
+local function is_eligible_otomo_armor(eq_type, data_id)
+    if not (wl.otomo_ready and type(eq_type) == "number" and type(data_id) == "number") then
+        return false
+    end
+    if wl.paid_otomo_ids[data_id] then return false end
+    if not wl.otomo_armor[eq_type * 10000 + data_id] then return false end
+    return is_confirmed_non_dlc_int(E.DLC_OTOMO_ARMOR, data_id)
+end
+
+local function is_eligible_otomo_weapon(data_id)
+    if not (wl.otomo_ready and type(data_id) == "number") then
+        return false
+    end
+    if wl.paid_otomo_ids[data_id] then return false end
+    if not wl.otomo_weapon[data_id] then return false end
+    return is_confirmed_non_dlc_int(E.DLC_OTOMO_ARMOR, data_id)
+end
+
+local function is_eligible_hunter_weapon(wp_type, outer_id)
+    if not (wl.hunter_weapon_ready and type(wp_type) == "number" and type(outer_id) == "number") then
+        return false
+    end
+    local key = wp_type * 10000 + outer_id
+    if wl.paid_hunter_weapons[key] then return false end
+    if not wl.hunter_weapon[key] then return false end
+    return is_confirmed_non_dlc_weapon(wp_type, outer_id)
+end
+
 --------------------------------------------------------------------------------
--- Non-Destructive Temporary Bitset Flip Helpers (PRE on -> POST restore)
+-- Armored Temporary Bitset Flip Helpers (Hunter Weapon List Only; P1-4 Safe)
+-- - Never flips unless original bit value is strictly confirmed == false
+-- - Verifies every single bit restoration via readback isOn() == false
+-- - On ANY failure: logs error, still restores remaining bits, and trips circuit-breaker
 --------------------------------------------------------------------------------
-local function temp_flip_single_bit_on(bitset, bit_idx)
+local bitset_faulted = false
+local bitset_fault_msg = nil
+local bitset_restore_failures = 0
+
+local function temp_flip_single_bit_on(bitset, bit_idx, label)
+    if bitset_faulted then return nil end
     if not bitset or type(bit_idx) ~= "number" or bit_idx < 0 then return nil end
     local ok_max, max_el = pcall(function() return bitset:call("getMaxElement()") end)
-    if ok_max and type(max_el) == "number" and bit_idx >= max_el then
+    if not ok_max or type(max_el) ~= "number" or bit_idx >= max_el then
         return nil
     end
     local ok_on, was_on = pcall(function() return bitset:call("isOn(System.Int32)", bit_idx) end)
-    if not ok_on or was_on then
-        return nil -- Already owned, no temporary flip needed
+    -- Strict: only operate when original value is confirmed strictly boolean false
+    if not ok_on or was_on ~= false then
+        return nil
     end
-    local ok_set = pcall(function() bitset:call("on(System.Int32)", bit_idx) end)
-    if ok_set then
-        return { bitset = bitset, idx = bit_idx }
+    local ok_set, err_set = pcall(function() bitset:call("on(System.Int32)", bit_idx) end)
+    if not ok_set then
+        log.error(string.format("[%s] Bitset on(%d) failed (%s): %s", MOD_ID, bit_idx, tostring(label), tostring(err_set)))
+        return nil
     end
-    return nil
+    return { bitset = bitset, idx = bit_idx, label = label or "bitset" }
 end
 
 local function restore_single_bit(token)
-    if not token then return end
-    pcall(function() token.bitset:call("off(System.Int32)", token.idx) end)
+    if not token then return true end
+    local ok_off, err_off = pcall(function() token.bitset:call("off(System.Int32)", token.idx) end)
+    local ok_chk, still_on = pcall(function() return token.bitset:call("isOn(System.Int32)", token.idx) end)
+    if not ok_off or not ok_chk or still_on ~= false then
+        bitset_faulted = true
+        bitset_restore_failures = bitset_restore_failures + 1
+        bitset_fault_msg = string.format(
+            "Bit restore failed (%s idx=%d): ok_off=%s err=%s ok_chk=%s still_on=%s",
+            tostring(token.label), token.idx, tostring(ok_off), tostring(err_off), tostring(ok_chk), tostring(still_on)
+        )
+        log.error("[" .. MOD_ID .. "] CRITICAL: " .. bitset_fault_msg .. " — further temporary bit flips halted!")
+        return false
+    end
+    return true
 end
 
--- Temporarily enable valid weapon outer bits across all 14 weapon types and return exact restore list
+local function restore_flipped_bits(flipped)
+    if not flipped then return true end
+    local all_ok = true
+    local failed_n = 0
+    for i = #flipped, 1, -1 do
+        local ok = restore_single_bit(flipped[i])
+        if not ok then
+            all_ok = false
+            failed_n = failed_n + 1
+        end
+    end
+    if failed_n > 0 then
+        log.error(string.format("[%s] CRITICAL: Batch bitset restore had %d/%d failure(s); circuit-breaker tripped.", MOD_ID, failed_n, #flipped))
+    end
+    return all_ok
+end
+
+-- Temporarily enable verified non-DLC regular outer weapon bits (only when DLC service is ready & not faulted)
 local function temp_enable_outer_weapon_bits()
-    if not build_whitelists() then return nil end
+    if bitset_faulted then return nil end
+    if not build_whitelists() or not wl.hunter_weapon_ready then return nil end
+    if not get_dlc_module_if_ready(E.DLC_OUTER_WEAPON) then return nil end
+
     local eq = get_current_equip_param()
     if not eq then return nil end
-    local flag_param = eq:call("get_OuterWeaponFlagParam()")
-    if not flag_param then return nil end
+    local ok_fp, flag_param = pcall(function() return eq:call("get_OuterWeaponFlagParam()") end)
+    if not ok_fp or not flag_param then return nil end
 
     local flipped = {}
     for wp_type = 0, 13 do
@@ -328,15 +864,11 @@ local function temp_enable_outer_weapon_bits()
         if getter and ids and #ids > 0 then
             local ok_b, bs = pcall(function() return flag_param:call(getter) end)
             if ok_b and bs then
-                local ok_max, max_el = pcall(function() return bs:call("getMaxElement()") end)
-                max_el = (ok_max and type(max_el) == "number") and max_el or 0
                 for _, oid in ipairs(ids) do
-                    if oid >= 0 and oid < max_el then
-                        local ok_is, was_on = pcall(function() return bs:call("isOn(System.Int32)", oid) end)
-                        if ok_is and not was_on then
-                            if pcall(function() bs:call("on(System.Int32)", oid) end) then
-                                flipped[#flipped + 1] = { bitset = bs, idx = oid }
-                            end
+                    if is_eligible_hunter_weapon(wp_type, oid) then
+                        local tok = temp_flip_single_bit_on(bs, oid, "OuterWeapon_" .. tostring(wp_type))
+                        if tok then
+                            flipped[#flipped + 1] = tok
                         end
                     end
                 end
@@ -344,14 +876,6 @@ local function temp_enable_outer_weapon_bits()
         end
     end
     return flipped
-end
-
-local function restore_flipped_bits(flipped)
-    if not flipped then return end
-    for i = #flipped, 1, -1 do
-        local item = flipped[i]
-        pcall(function() item.bitset:call("off(System.Int32)", item.idx) end)
-    end
 end
 
 --------------------------------------------------------------------------------
@@ -362,12 +886,10 @@ local hit_counts = {
     hunter_armor = 0,
     hunter_armor_flag = 0,
     hunter_armor_equip = 0,
-    hunter_unowned_skip = 0,
     otomo_armor = 0,
     otomo_weapon = 0,
     otomo_armor_flag = 0,
     otomo_equip = 0,
-    otomo_unowned_skip = 0,
     hunter_weapon = 0,
     hunter_weapon_open = 0,
     hunter_artian_open = 0,
@@ -409,9 +931,54 @@ local function install_hook(type_name, sig, pre_fn, post_fn)
     return ok
 end
 
+local function install_scope_hook(scope_kind, type_name, sig, cond_fn)
+    install_hook(
+        type_name,
+        sig,
+        function(args)
+            local st = thread.get_hook_storage()
+            if st then st["sc_" .. scope_kind] = false end
+            if cond_fn and not cond_fn(args) then return end
+            push_scope(scope_kind)
+            if st then st["sc_" .. scope_kind] = true end
+        end,
+        function(retval)
+            local st = thread.get_hook_storage()
+            if st and st["sc_" .. scope_kind] then
+                st["sc_" .. scope_kind] = false
+                pop_scope(scope_kind)
+            end
+            return retval
+        end
+    )
+end
+
 -- ============================================================================
--- 1. Hunter Layered Armor
+-- 1. Hunter Layered Armor (ZERO _OuterArmorFlags bitset mutations!)
 -- ============================================================================
+install_scope_hook("hunter", "app.GUI080200HunterOverview", "setupDisplayCore()")
+install_scope_hook("hunter", "app.GUI080200HunterOverview", "updateValuesCore()")
+install_scope_hook("hunter", "app.GUI080200HunterOuterEquipList", "setupArmorSeriesCore()")
+install_scope_hook("hunter", "app.GUI080200HunterOuterEquipList", "isVisibleItem(app.cGUIArmorSeriesListParts.ListDispInfo, app.ArmorDef.ARMOR_PARTS)")
+install_scope_hook("hunter", "app.GUI080200HunterOuterEquipList", "iconAddSetting(app.cGUIArmorSeriesListParts.ListDispInfo, via.gui.SelectItem, via.gui.Panel, via.gui.Panel, via.gui.Panel, via.gui.Panel, via.gui.Panel)")
+install_scope_hook("hunter", "app.GUI080200HunterOuterEquipList", "getFirstHitEquip()")
+install_scope_hook("hunter", "app.GUI080200HunterOuterEquipList", "updatePreview()")
+install_scope_hook("hunter", "app.GUI080200HunterOuterEquipList", "decide(System.Int32)")
+
+-- Let native checkUnowned run! Only push hunter scope for current user when prevent_unowned_strip is on
+-- so unowned paid DLC or invalid entries still get natively stripped while regular items stay worn.
+install_scope_hook(
+    "hunter",
+    "app.savedata.cOuterArmorSet",
+    "checkUnowned(ace.Bitset, System.Boolean, System.Int32)",
+    function(args)
+        if not (config.enabled and config.unlock_hunter_armor and config.prevent_unowned_strip) then
+            return false
+        end
+        local save_slot = to_int32(args[5])
+        return is_current_save_slot(save_slot)
+    end
+)
 
 install_hook(
     "app.EquipUtil",
@@ -420,11 +987,15 @@ install_hook(
         local st = thread.get_hook_storage()
         st["ha_allow"] = false
         if not (config.enabled and config.unlock_hunter_armor) then return end
+        if not in_scope("hunter") then return end
         if not build_whitelists() then return end
 
         local series = to_int32(args[2])
         local parts  = to_int32(args[3])
-        if series and parts and wl.hunter_armor[series * 16 + parts] then
+        local gender = to_int32(args[4])
+        local slot   = to_int32(args[5])
+        if not is_current_save_slot(slot) then return end
+        if is_eligible_hunter_armor(series, parts, gender) then
             st["ha_allow"] = true
         end
     end,
@@ -447,11 +1018,13 @@ install_hook(
         local st = thread.get_hook_storage()
         st["haf_allow"] = false
         if not (config.enabled and config.unlock_hunter_armor) then return end
+        if not in_scope("hunter") then return end
         if not build_whitelists() then return end
 
         local parts  = to_int32(args[3])
         local series = to_int32(args[4])
-        if series and parts and wl.hunter_armor[series * 16 + parts] then
+        local gender = to_int32(args[5])
+        if is_eligible_hunter_armor(series, parts, gender) then
             st["haf_allow"] = true
         end
     end,
@@ -467,74 +1040,59 @@ install_hook(
     end
 )
 
--- Non-destructive temporary bit flip around EquipUtil.setCurrentOuterArmor
--- Allows equipping any valid uncrafted layered armor natively while restoring bitset immediately after.
+-- Zero-bitset-mutation equip fallback on EquipUtil.setCurrentOuterArmor:
+-- Lets native execute first; if blocked solely by missing ownership bit, writes ONLY the active
+-- cOuterArmorParam slot via cOuterArmorParam.set(SERIES, GENDER) without touching _OuterArmorFlags.
 install_hook(
     "app.EquipUtil",
     "setCurrentOuterArmor(app.ArmorDef.ARMOR_PARTS, app.ArmorDef.SERIES, app.CharacterDef.GENDER)",
     function(args)
         local st = thread.get_hook_storage()
-        st["ha_equip_token"] = nil
-        st["ha_equip_req"] = nil
+        st["ha_wear"] = nil
         if not (config.enabled and config.unlock_hunter_armor) then return end
+        if not in_scope("hunter") then return end
         if not build_whitelists() then return end
 
         local parts  = to_int32(args[2])
         local series = to_int32(args[3])
         local gender = to_int32(args[4])
-        if not (series and parts and gender and wl.hunter_armor[series * 16 + parts]) then return end
+        if not is_eligible_hunter_armor(series, parts, gender) then return end
 
         local eq = get_current_equip_param()
-        if not eq then return end
-        local flag_idx = eq:call("getOuterArmorFlagIndex(app.ArmorDef.ARMOR_PARTS, app.ArmorDef.SERIES, app.CharacterDef.GENDER)", parts, series, gender)
-        local bs = eq:call("get_OuterArmorFlags()")
-        local token = temp_flip_single_bit_on(bs, flag_idx)
-        st["ha_equip_token"] = token
-        st["ha_equip_req"] = { parts = parts, series = series, gender = gender, flag_idx = flag_idx, flipped = (token ~= nil) }
-        if token then
-            hit_counts.hunter_armor_equip = hit_counts.hunter_armor_equip + 1
-        end
+        local cur_set = eq and eq:call("get_OuterArmorCurrent()") or nil
+        local part_obj = cur_set and cur_set:call("getPart(app.ArmorDef.ARMOR_PARTS)", parts) or nil
+        if not part_obj then return end
+
+        st["ha_wear"] = {
+            parts = parts,
+            series = series,
+            gender = gender,
+            before_series = unbox_int(part_obj:get_field("Series")),
+            before_gender = unbox_int(part_obj:get_field("Gender")),
+        }
     end,
     function(retval)
         local st = thread.get_hook_storage()
-        local token = st["ha_equip_token"]
-        local req = st["ha_equip_req"]
-        st["ha_equip_token"] = nil
-        st["ha_equip_req"] = nil
+        local req = st["ha_wear"]
+        st["ha_wear"] = nil
+        if not req or not (config.enabled and config.unlock_hunter_armor) then return retval end
+        if not is_eligible_hunter_armor(req.series, req.parts, req.gender) then return retval end
 
-        -- Verify whether native setCurrentOuterArmor applied; if blocked by another check, apply directly to runtime cOuterArmorCurrent
-        if req then
-            pcall(function()
-                local eq = get_current_equip_param()
-                local cur_set = eq and eq:call("get_OuterArmorCurrent()") or nil
-                local part_obj = cur_set and cur_set:call("getPart(app.ArmorDef.ARMOR_PARTS)", req.parts) or nil
-                local after_s = part_obj and part_obj:get_field("Series") or nil
-                local after_g = part_obj and part_obj:get_field("Gender") or nil
-                log_debug(string.format(
-                    "[setCurrentOuterArmor] req=(parts=%d,series=%d,gender=%d) flagIdx=%s flipped=%s -> after=(series=%s,gender=%s)",
-                    req.parts, req.series, req.gender, tostring(req.flag_idx), tostring(req.flipped), tostring(after_s), tostring(after_g)
-                ))
-            end)
-        end
-
-        restore_single_bit(token)
-        return retval
-    end
-)
-
-install_hook(
-    "app.savedata.cOuterArmorSet",
-    "checkUnowned(ace.Bitset, System.Boolean, System.Int32)",
-    function(args)
-        if config.enabled and config.unlock_hunter_armor and config.prevent_unowned_strip then
-            hit_counts.hunter_unowned_skip = hit_counts.hunter_unowned_skip + 1
-            return sdk.PreHookResult.SKIP_ORIGINAL
-        end
-    end,
-    function(retval)
-        if config.enabled and config.unlock_hunter_armor and config.prevent_unowned_strip then
-            return sdk.to_ptr(0)
-        end
+        pcall(function()
+            local eq = get_current_equip_param()
+            local cur_set = eq and eq:call("get_OuterArmorCurrent()") or nil
+            local part_obj = cur_set and cur_set:call("getPart(app.ArmorDef.ARMOR_PARTS)", req.parts) or nil
+            if not part_obj then return end
+            local after_s = unbox_int(part_obj:get_field("Series"))
+            local after_g = unbox_int(part_obj:get_field("Gender"))
+            if after_s == req.before_series and after_g == req.before_gender
+                and (after_s ~= req.series or after_g ~= req.gender) then
+                part_obj:call("set(app.ArmorDef.SERIES, app.CharacterDef.GENDER)", req.series, req.gender)
+                hit_counts.hunter_armor_equip = hit_counts.hunter_armor_equip + 1
+                log_debug(string.format("[setCurrentOuterArmor] direct slot set parts=%d series=%d gender=%d (0 bitset writes)",
+                    req.parts, req.series, req.gender))
+            end
+        end)
         return retval
     end
 )
@@ -542,11 +1100,20 @@ install_hook(
 install_hook(
     "app.EquipUtil",
     "getOwnedOuterArmorCount(System.Int32)",
-    nil,
+    function(args)
+        local st = thread.get_hook_storage()
+        st["ha_cnt_ok"] = config.enabled and config.unlock_hunter_armor
+            and in_scope("hunter") and is_current_save_slot(to_int32(args[2]))
+            and build_whitelists() and wl.hunter_armor_ready
+            and get_dlc_module_if_ready(E.DLC_OUTER_ARMOR) ~= nil
+    end,
     function(retval)
-        if config.enabled and config.unlock_hunter_armor and build_whitelists() and wl.hunter_armor_count > 0 then
+        local st = thread.get_hook_storage()
+        local ok_cnt = st["ha_cnt_ok"]
+        st["ha_cnt_ok"] = false
+        if ok_cnt and wl.hunter_armor_count > 0 then
             local cur = to_int32(retval) or 0
-            if cur < wl.hunter_armor_count then
+            if cur == 0 then
                 return sdk.to_ptr(wl.hunter_armor_count)
             end
         end
@@ -555,8 +1122,26 @@ install_hook(
 )
 
 -- ============================================================================
--- 2. Palico (Otomo) Layered Armor & Weapon
+-- 2. Palico (Otomo) Layered Armor & Weapon (ZERO _OtOuter*Flags bitset mutations!)
 -- ============================================================================
+install_scope_hook("otomo", "app.GUI080200OtomoOverview", "setupDisplayCore()")
+install_scope_hook("otomo", "app.GUI080200OtomoOuterEquipList", "setupRowInfoCore()")
+install_scope_hook("otomo", "app.GUI080200OtomoOuterEquipList", "updateItemIcon(via.gui.SelectItem, via.gui.Panel, via.gui.Panel, app.OtEquipDef.EQUIP_DATA_ID, app.OtEquipDef.EQUIP_TYPE)")
+install_scope_hook("otomo", "app.GUI080200OtomoOuterEquipList", "updatePreview()")
+install_scope_hook("otomo", "app.GUI080200OtomoOuterEquipList", "getCursorStartingRowIndex(app.OtEquipDef.EQUIP_TYPE)")
+
+install_scope_hook(
+    "otomo",
+    "app.savedata.cOtOuterArmorSet",
+    "checkUnowned(ace.Bitset, System.Boolean, System.Int32)",
+    function(args)
+        if not (config.enabled and config.unlock_otomo_outer and config.prevent_unowned_strip) then
+            return false
+        end
+        local save_slot = to_int32(args[5])
+        return is_current_save_slot(save_slot)
+    end
+)
 
 install_hook(
     "app.EquipUtil_Otomo",
@@ -565,11 +1150,14 @@ install_hook(
         local st = thread.get_hook_storage()
         st["oa_allow"] = false
         if not (config.enabled and config.unlock_otomo_outer) then return end
+        if not in_scope("otomo") then return end
         if not build_whitelists() then return end
 
         local eq_type = to_int32(args[2])
         local data_id = to_int32(args[3])
-        if eq_type and data_id and wl.otomo_armor[eq_type * 10000 + data_id] then
+        local slot    = to_int32(args[4])
+        if not is_current_save_slot(slot) then return end
+        if is_eligible_otomo_armor(eq_type, data_id) then
             st["oa_allow"] = true
         end
     end,
@@ -592,10 +1180,13 @@ install_hook(
         local st = thread.get_hook_storage()
         st["ow_allow"] = false
         if not (config.enabled and config.unlock_otomo_outer) then return end
+        if not in_scope("otomo") then return end
         if not build_whitelists() then return end
 
         local data_id = to_int32(args[2])
-        if data_id and wl.otomo_weapon[data_id] then
+        local slot    = to_int32(args[3])
+        if not is_current_save_slot(slot) then return end
+        if is_eligible_otomo_weapon(data_id) then
             st["ow_allow"] = true
         end
     end,
@@ -618,11 +1209,12 @@ install_hook(
         local st = thread.get_hook_storage()
         st["oaf_allow"] = false
         if not (config.enabled and config.unlock_otomo_outer) then return end
+        if not in_scope("otomo") then return end
         if not build_whitelists() then return end
 
         local eq_type = to_int32(args[3])
         local data_id = to_int32(args[4])
-        if eq_type and data_id and (wl.otomo_armor[eq_type * 10000 + data_id] or wl.otomo_weapon[data_id]) then
+        if is_eligible_otomo_armor(eq_type, data_id) or (eq_type == 0 and is_eligible_otomo_weapon(data_id)) then
             st["oaf_allow"] = true
         end
     end,
@@ -638,93 +1230,83 @@ install_hook(
     end
 )
 
--- Non-destructive temporary bit flip around EquipUtil_Otomo.setCurrentOuterArmor
+-- Zero-bitset-mutation equip fallback for Otomo Layered Armor (uses cOtOuterArmorSet.setPart)
 install_hook(
     "app.EquipUtil_Otomo",
     "setCurrentOuterArmor(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)",
     function(args)
         local st = thread.get_hook_storage()
-        st["ot_armor_token"] = nil
+        st["ot_wear"] = nil
         if not (config.enabled and config.unlock_otomo_outer) then return end
         if not build_whitelists() then return end
 
         local eq_type = to_int32(args[2])
         local data_id = to_int32(args[3])
-        if not (eq_type and data_id and wl.otomo_armor[eq_type * 10000 + data_id]) then return end
+        if not is_eligible_otomo_armor(eq_type, data_id) then return end
 
         local eq = get_current_equip_param()
-        if not eq then return end
-        local flag_idx = eq:call("getOtomoOuterArmorFlagIndex(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)", eq_type, data_id)
-        local bs = eq:call("get_OtOuterArmorFlags()")
-        local token = temp_flip_single_bit_on(bs, flag_idx)
-        st["ot_armor_token"] = token
-        if token then
-            hit_counts.otomo_equip = hit_counts.otomo_equip + 1
-            log_debug(string.format("[Otomo setCurrentOuterArmor] type=%d id=%d flagIdx=%s flipped=true", eq_type, data_id, tostring(flag_idx)))
-        end
+        local ot_set = eq and eq:call("get_OtOuterArmorCurrent()") or nil
+        if not ot_set then return end
+        local before_id = unbox_int(ot_set:call("getPart(app.OtEquipDef.EQUIP_TYPE)", eq_type))
+        st["ot_wear"] = { eq_type = eq_type, data_id = data_id, before_id = before_id }
     end,
     function(retval)
         local st = thread.get_hook_storage()
-        restore_single_bit(st["ot_armor_token"])
-        st["ot_armor_token"] = nil
+        local req = st["ot_wear"]
+        st["ot_wear"] = nil
+        if not req or not (config.enabled and config.unlock_otomo_outer) then return retval end
+        if not is_eligible_otomo_armor(req.eq_type, req.data_id) then return retval end
+
+        pcall(function()
+            local eq = get_current_equip_param()
+            local ot_set = eq and eq:call("get_OtOuterArmorCurrent()") or nil
+            if not ot_set then return end
+            local after_id = unbox_int(ot_set:call("getPart(app.OtEquipDef.EQUIP_TYPE)", req.eq_type))
+            if after_id == req.before_id and after_id ~= req.data_id then
+                ot_set:call("setPart(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)", req.eq_type, req.data_id)
+                hit_counts.otomo_equip = hit_counts.otomo_equip + 1
+                log_debug(string.format("[Otomo setCurrentOuterArmor] direct setPart type=%d id=%d (0 bitset writes)", req.eq_type, req.data_id))
+            end
+        end)
         return retval
     end
 )
 
--- Non-destructive temporary bit flip around EquipUtil_Otomo.setCurrentOuterWeapon
+-- Zero-bitset-mutation equip fallback for Otomo Layered Weapon (sets OtOuterWeaponCurrent directly)
 install_hook(
     "app.EquipUtil_Otomo",
     "setCurrentOuterWeapon(app.OtEquipDef.EQUIP_DATA_ID)",
     function(args)
         local st = thread.get_hook_storage()
-        st["ot_wp_tokens"] = nil
+        st["ot_wp_wear"] = nil
         if not (config.enabled and config.unlock_otomo_outer) then return end
         if not build_whitelists() then return end
 
         local data_id = to_int32(args[2])
-        if not (data_id and wl.otomo_weapon[data_id]) then return end
+        if not is_eligible_otomo_weapon(data_id) then return end
 
         local eq = get_current_equip_param()
         if not eq then return end
-        local bs = eq:call("get_OtOuterWeaponFlags()")
-        if not bs then return end
-
-        local tokens = {}
-        -- Try both direct data_id index and getOtomoOuterArmorFlagIndex(WEAPON=0, data_id)
-        local t1 = temp_flip_single_bit_on(bs, data_id)
-        if t1 then tokens[#tokens + 1] = t1 end
-        local ok_i, flag_idx = pcall(function() return eq:call("getOtomoOuterArmorFlagIndex(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)", 0, data_id) end)
-        if ok_i and flag_idx and flag_idx ~= data_id then
-            local t2 = temp_flip_single_bit_on(bs, flag_idx)
-            if t2 then tokens[#tokens + 1] = t2 end
-        end
-        if #tokens > 0 then
-            st["ot_wp_tokens"] = tokens
-            hit_counts.otomo_equip = hit_counts.otomo_equip + 1
-            log_debug(string.format("[Otomo setCurrentOuterWeapon] id=%d flipped=%d bit(s)", data_id, #tokens))
-        end
+        local before_id = unbox_int(eq:get_field("OtOuterWeaponCurrent"))
+        st["ot_wp_wear"] = { data_id = data_id, before_id = before_id }
     end,
     function(retval)
         local st = thread.get_hook_storage()
-        restore_flipped_bits(st["ot_wp_tokens"])
-        st["ot_wp_tokens"] = nil
-        return retval
-    end
-)
+        local req = st["ot_wp_wear"]
+        st["ot_wp_wear"] = nil
+        if not req or not (config.enabled and config.unlock_otomo_outer) then return retval end
+        if not is_eligible_otomo_weapon(req.data_id) then return retval end
 
-install_hook(
-    "app.savedata.cOtOuterArmorSet",
-    "checkUnowned(ace.Bitset, System.Boolean, System.Int32)",
-    function(args)
-        if config.enabled and config.unlock_otomo_outer and config.prevent_unowned_strip then
-            hit_counts.otomo_unowned_skip = hit_counts.otomo_unowned_skip + 1
-            return sdk.PreHookResult.SKIP_ORIGINAL
-        end
-    end,
-    function(retval)
-        if config.enabled and config.unlock_otomo_outer and config.prevent_unowned_strip then
-            return sdk.to_ptr(0)
-        end
+        pcall(function()
+            local eq = get_current_equip_param()
+            if not eq then return end
+            local after_id = unbox_int(eq:get_field("OtOuterWeaponCurrent"))
+            if after_id == req.before_id and after_id ~= req.data_id then
+                eq:set_field("OtOuterWeaponCurrent", req.data_id)
+                hit_counts.otomo_equip = hit_counts.otomo_equip + 1
+                log_debug(string.format("[Otomo setCurrentOuterWeapon] direct slot set id=%d (0 bitset writes)", req.data_id))
+            end
+        end)
         return retval
     end
 )
@@ -732,11 +1314,20 @@ install_hook(
 install_hook(
     "app.EquipUtil_Otomo",
     "getOwnedOtomoOuterArmorCount(System.Int32)",
-    nil,
+    function(args)
+        local st = thread.get_hook_storage()
+        st["oa_cnt_ok"] = config.enabled and config.unlock_otomo_outer
+            and in_scope("otomo") and is_current_save_slot(to_int32(args[2]))
+            and build_whitelists() and wl.otomo_ready
+            and get_dlc_module_if_ready(E.DLC_OTOMO_ARMOR) ~= nil
+    end,
     function(retval)
-        if config.enabled and config.unlock_otomo_outer and build_whitelists() and wl.otomo_armor_count > 0 then
+        local st = thread.get_hook_storage()
+        local ok_cnt = st["oa_cnt_ok"]
+        st["oa_cnt_ok"] = false
+        if ok_cnt and wl.otomo_armor_count > 0 then
             local cur = to_int32(retval) or 0
-            if cur < wl.otomo_armor_count then
+            if cur == 0 then
                 return sdk.to_ptr(wl.otomo_armor_count)
             end
         end
@@ -747,11 +1338,20 @@ install_hook(
 install_hook(
     "app.EquipUtil_Otomo",
     "getOwnedOtomoOuterWeaponCount(System.Int32)",
-    nil,
+    function(args)
+        local st = thread.get_hook_storage()
+        st["ow_cnt_ok"] = config.enabled and config.unlock_otomo_outer
+            and in_scope("otomo") and is_current_save_slot(to_int32(args[2]))
+            and build_whitelists() and wl.otomo_ready
+            and get_dlc_module_if_ready(E.DLC_OTOMO_ARMOR) ~= nil
+    end,
     function(retval)
-        if config.enabled and config.unlock_otomo_outer and build_whitelists() and wl.otomo_weapon_count > 0 then
+        local st = thread.get_hook_storage()
+        local ok_cnt = st["ow_cnt_ok"]
+        st["ow_cnt_ok"] = false
+        if ok_cnt and wl.otomo_weapon_count > 0 then
             local cur = to_int32(retval) or 0
-            if cur < wl.otomo_weapon_count then
+            if cur == 0 then
                 return sdk.to_ptr(wl.otomo_weapon_count)
             end
         end
@@ -760,8 +1360,9 @@ install_hook(
 )
 
 -- ============================================================================
--- 3. Hunter Layered Weapons
+-- 3. Hunter Layered Weapons (Non-DLC Whitelisted + Armored Temporary Bit Flip)
 -- ============================================================================
+install_scope_hook("weapon", "app.GUI080200EquipBoxController", "updatePreview()")
 
 install_hook(
     "app.WeaponUtil",
@@ -770,11 +1371,12 @@ install_hook(
         local st = thread.get_hook_storage()
         st["hw_allow"] = false
         if not (config.enabled and config.unlock_hunter_weapon) then return end
+        if not in_scope("weapon") then return end
         if not build_whitelists() then return end
 
         local wp_type  = to_int32(args[2])
         local outer_id = to_int32(args[3])
-        if wp_type and outer_id and wl.hunter_weapon[wp_type * 10000 + outer_id] then
+        if is_eligible_hunter_weapon(wp_type, outer_id) then
             st["hw_allow"] = true
         end
     end,
@@ -790,12 +1392,34 @@ install_hook(
     end
 )
 
+-- Whitelist-verified & non-DLC-gated (never blindly returns true for unknown or DLC recipes!)
 install_hook(
     "app.WeaponUtil",
     "isOpenOuterWeapon(app.EquipDef.WeaponRecipeInfo)",
-    nil,
+    function(args)
+        local st = thread.get_hook_storage()
+        st["hwo_allow"] = false
+        if not (config.enabled and config.unlock_hunter_weapon) then return end
+        if not in_scope("weapon") then return end
+        if not build_whitelists() or not wl.hunter_weapon_ready then return end
+
+        local recipe = safe_to_managed(args[2])
+        if not recipe then return end
+        local wp_type = unbox_int(recipe:get_field("_WeaponType"))
+        local wp_data = recipe:get_field("_WeaponData")
+        if wp_type == nil or not wp_data or not M_GetWpIdFromData then return end
+        local ok_id, wid = pcall(function() return M_GetWpIdFromData:call(nil, wp_data) end)
+        wid = ok_id and unbox_int(wid) or nil
+        local outer_id = wid and wl.hunter_weapon_by_wpid[wp_type * 100000 + wid] or nil
+        if outer_id ~= nil and is_eligible_hunter_weapon(wp_type, outer_id) then
+            st["hwo_allow"] = true
+        end
+    end,
     function(retval)
-        if config.enabled and config.unlock_hunter_weapon and not is_retval_true(retval) then
+        local st = thread.get_hook_storage()
+        local allow = st["hwo_allow"]
+        st["hwo_allow"] = false
+        if allow and not is_retval_true(retval) then
             hit_counts.hunter_weapon_open = hit_counts.hunter_weapon_open + 1
             return sdk.to_ptr(1)
         end
@@ -806,9 +1430,32 @@ install_hook(
 install_hook(
     "app.WeaponUtil",
     "getIsOpenOuterArtianWeapon(app.savedata.cEquipWork)",
-    nil,
+    function(args)
+        local st = thread.get_hook_storage()
+        st["hwa_allow"] = false
+        if not (config.enabled and config.unlock_hunter_weapon) then return end
+        if not in_scope("weapon") then return end
+        if not build_whitelists() or not wl.hunter_weapon_ready then return end
+        if not M_GetWpDataFromWork or not M_GetWpTypeFromData or not M_GetWpIdFromData then return end
+
+        local work = safe_to_managed(args[2])
+        if not work then return end
+        local ok_wd, wp_data = pcall(function() return M_GetWpDataFromWork:call(nil, work) end)
+        if not ok_wd or not wp_data then return end
+        local ok_wt, wp_type = pcall(function() return M_GetWpTypeFromData:call(nil, wp_data) end)
+        local ok_wi, wid = pcall(function() return M_GetWpIdFromData:call(nil, wp_data) end)
+        wp_type = ok_wt and unbox_int(wp_type) or nil
+        wid = ok_wi and unbox_int(wid) or nil
+        local outer_id = (wp_type ~= nil and wid ~= nil) and wl.hunter_weapon_by_wpid[wp_type * 100000 + wid] or nil
+        if outer_id ~= nil and is_eligible_hunter_weapon(wp_type, outer_id) then
+            st["hwa_allow"] = true
+        end
+    end,
     function(retval)
-        if config.enabled and config.unlock_hunter_weapon and not is_retval_true(retval) then
+        local st = thread.get_hook_storage()
+        local allow = st["hwa_allow"]
+        st["hwa_allow"] = false
+        if allow and not is_retval_true(retval) then
             hit_counts.hunter_artian_open = hit_counts.hunter_artian_open + 1
             return sdk.to_ptr(1)
         end
@@ -816,26 +1463,33 @@ install_hook(
     end
 )
 
--- Non-destructive temporary bitset flip around OuterWeaponEquipBoxInfo.setupEquipList
--- & GUI080200EquipBoxController.decide so even direct Bitset checks see all valid weapons
+-- Armored temporary bitset flip around OuterWeaponEquipBoxInfo.setupEquipList
+-- & GUI080200EquipBoxController.decide (verified non-DLC regular IDs only; readback + circuit-breaker)
 install_hook(
     "app.OuterWeaponEquipBoxInfo",
     "setupEquipList()",
     function(args)
         local st = thread.get_hook_storage()
         st["hw_box_flipped"] = nil
+        st["hw_box_scoped"] = false
         if not (config.enabled and config.unlock_hunter_weapon) then return end
+        push_scope("weapon")
+        st["hw_box_scoped"] = true
         local flipped = temp_enable_outer_weapon_bits()
         if flipped and #flipped > 0 then
             st["hw_box_flipped"] = flipped
             hit_counts.hunter_weapon_box = hit_counts.hunter_weapon_box + 1
-            log_debug(string.format("[OuterWeapon setupEquipList] temporarily enabled %d valid bits", #flipped))
+            log_debug(string.format("[OuterWeapon setupEquipList] temporarily enabled %d verified non-DLC bits", #flipped))
         end
     end,
     function(retval)
         local st = thread.get_hook_storage()
         restore_flipped_bits(st["hw_box_flipped"])
         st["hw_box_flipped"] = nil
+        if st["hw_box_scoped"] then
+            st["hw_box_scoped"] = false
+            pop_scope("weapon")
+        end
         return retval
     end
 )
@@ -846,91 +1500,153 @@ install_hook(
     function(args)
         local st = thread.get_hook_storage()
         st["hw_dec_flipped"] = nil
+        st["hw_dec_scoped"] = false
         if not (config.enabled and config.unlock_hunter_weapon) then return end
+        push_scope("weapon")
+        st["hw_dec_scoped"] = true
         local flipped = temp_enable_outer_weapon_bits()
         if flipped and #flipped > 0 then
             st["hw_dec_flipped"] = flipped
-            log_debug(string.format("[OuterWeapon decide] temporarily enabled %d valid bits", #flipped))
+            log_debug(string.format("[OuterWeapon decide] temporarily enabled %d verified non-DLC bits", #flipped))
         end
     end,
     function(retval)
         local st = thread.get_hook_storage()
         restore_flipped_bits(st["hw_dec_flipped"])
         st["hw_dec_flipped"] = nil
+        if st["hw_dec_scoped"] then
+            st["hw_dec_scoped"] = false
+            pop_scope("weapon")
+        end
         return retval
     end
 )
 
--- Build whitelists eagerly on script load/reset
-build_whitelists()
-
 --------------------------------------------------------------------------------
 -- ImGui UI
 --------------------------------------------------------------------------------
-local show_diag = false
+local show_hooks = false
+local LANG_ITEMS = { "Auto (EN fallback)", "English", "中文 (NotoSansSC)" }
+local LANG_VALUES = { "auto", "en", "zh" }
+
+local function lang_to_idx(val)
+    for i, v in ipairs(LANG_VALUES) do
+        if v == val then return i end
+    end
+    return 1
+end
 
 re.on_draw_ui(function()
-    if ui_font then imgui.push_font(ui_font) end
+    ensure_font_probed()
+    local pushed = false
+    if use_zh_ui() and ui_font ~= nil then
+        pushed = pcall(imgui.push_font, ui_font)
+    end
 
     local title = T(
-        "外观装备幻化全解锁 (Unlock All Layered) v" .. VERSION,
-        "Unlock All Layered Equipment v" .. VERSION
+        "外观装备幻化全解锁 (Unlock All Layered Armor) v" .. VERSION,
+        "Unlock All Layered Armor v" .. VERSION
     )
 
     if imgui.tree_node(title) then
-        build_whitelists()
-
         local changed = false
+
+        if bitset_faulted then
+            imgui.text_colored(
+                T("警告：临时武器位还原校验失败，已自动熔断并停止后续武器位翻转！详见 reframework.log。",
+                  "WARNING: Temporary weapon bitset restore verification failed — circuit-breaker tripped! See reframework.log."),
+                0xFF4444FF
+            )
+            if bitset_fault_msg then
+                imgui.text("  " .. bitset_fault_msg)
+            end
+        end
+
         local c0, v0 = imgui.checkbox(
-            T("总开关：启用外观装备幻化全解锁（非破坏性，不改存档）", "Master Enable: Unlock All Layered (Non-Destructive)"),
+            T("总开关：启用常规外观幻化解锁（保留付费 DLC 原生校验）", "Master Enable: Unlock Regular Non-DLC Layered Equipment"),
             config.enabled
         )
         if c0 then config.enabled = v0; changed = true end
 
         if config.enabled then
-            local c1, v1 = imgui.checkbox(T("  解锁全部合法猎人防具外观", "  Unlock Hunter Layered Armor"), config.unlock_hunter_armor)
+            local c1, v1 = imgui.checkbox(
+                T("解锁猎人防具外观（不修改 _OuterArmorFlags 位集）", "Unlock Hunter Layered Armor (0 ownership bitset writes)"),
+                config.unlock_hunter_armor
+            )
             if c1 then config.unlock_hunter_armor = v1; changed = true end
 
-            local c2, v2 = imgui.checkbox(T("  解锁全部合法随从艾露猫防具与武器外观", "  Unlock Palico Layered Armor & Weapon"), config.unlock_otomo_outer)
+            local c2, v2 = imgui.checkbox(
+                T("解锁随从防具与武器外观（不修改随从持有位集）", "Unlock Palico Layered Armor & Weapon (0 bitset writes)"),
+                config.unlock_otomo_outer
+            )
             if c2 then config.unlock_otomo_outer = v2; changed = true end
 
-            local c3, v3 = imgui.checkbox(T("  解锁全部合法猎人武器外观", "  Unlock Hunter Layered Weapons"), config.unlock_hunter_weapon)
+            local c3, v3 = imgui.checkbox(
+                T("解锁猎人武器外观（仅常规非 DLC 武器，带还原校验）", "Unlock Hunter Layered Weapons (Regular non-DLC, verified restore)"),
+                config.unlock_hunter_weapon
+            )
             if c3 then config.unlock_hunter_weapon = v3; changed = true end
 
-            local c4, v4 = imgui.checkbox(T("  防止切区/读档时自动脱下未制作的外观", "  Prevent Stripping Unowned Layered on Load"), config.prevent_unowned_strip)
+            local c4, v4 = imgui.checkbox(
+                T("防脱衣保护：在原生 checkUnowned 中保留常规外观（不绕过付费 DLC 检查）", "Preserve Regular Uncrafted Layered Gear in Native checkUnowned"),
+                config.prevent_unowned_strip
+            )
             if c4 then config.prevent_unowned_strip = v4; changed = true end
+        end
 
-            local c5, v5 = imgui.checkbox(T("  输出调试日志", "  Debug Logging"), config.debug_log)
-            if c5 then config.debug_log = v5; changed = true end
+        local c5, v5 = imgui.checkbox(
+            T("输出调试日志到 reframework.log", "Enable Debug Logging"),
+            config.debug_log
+        )
+        if c5 then config.debug_log = v5; changed = true end
+
+        local cl, li = imgui.combo(
+            T("界面语言 / UI Language", "UI Language"),
+            lang_to_idx(config.ui_lang),
+            LANG_ITEMS
+        )
+        if cl and LANG_VALUES[li] then
+            config.ui_lang = LANG_VALUES[li]
+            changed = true
         end
 
         if changed then save_config() end
 
         imgui.separator()
-        if wl.initialized then
-            imgui.text(string.format(
-                T("合法白名单已加载：猎人防具 %d 件 | 随从防具 %d 件 | 随从武器 %d 件 | 猎人武器 %d 件",
-                  "Whitelists: HunterArmor=%d | PalicoArmor=%d | PalicoWeapon=%d | HunterWeapon=%d"),
-                wl.hunter_armor_count, wl.otomo_armor_count, wl.otomo_weapon_count, wl.hunter_weapon_count
-            ))
-        else
-            imgui.text(T("合法白名单：等待进入游戏加载...", "Whitelists: Waiting for game..."))
-            if wl.last_error then
-                imgui.text("Error: " .. wl.last_error)
-            end
+        if not wl.initialized then
+            build_whitelists()
         end
 
-        imgui.text(T("提示：切换开关后请重新打开营地「装备外观设定」刷新列表。", "Tip: Re-open Appearance Menu in camp after toggling."))
-
-        local _, sd = imgui.checkbox(T("查看 Hook 状态与运行时拦截计数", "Show Hook Status & Runtime Hit Counters"), show_diag)
-        show_diag = sd
-        if show_diag then
+        if wl.initialized then
             imgui.text(string.format(
-                "  HunterArmor=%d (Flag=%d, Equip=%d, SkipStrip=%d) | Palico=%d/%d (Equip=%d, SkipStrip=%d) | HunterWeapon=%d (Box=%d)",
-                hit_counts.hunter_armor, hit_counts.hunter_armor_flag, hit_counts.hunter_armor_equip, hit_counts.hunter_unowned_skip,
-                hit_counts.otomo_armor, hit_counts.otomo_weapon, hit_counts.otomo_equip, hit_counts.otomo_unowned_skip,
-                hit_counts.hunter_weapon, hit_counts.hunter_weapon_box
+                T("常规非 DLC 白名单：猎人防具(含款式) %d（排除DLC系列 %d）| 随从防具 %d / 武器 %d（排除DLC %d）| 猎人武器 %d（排除DLC %d）",
+                  "Non-DLC Whitelists: HunterArmor=%d (exclDLC=%d) | Palico=%d/%d (exclDLC=%d) | Weapon=%d (exclDLC=%d)"),
+                wl.hunter_armor_count, wl.paid_hunter_count,
+                wl.otomo_armor_count, wl.otomo_weapon_count, wl.paid_otomo_count,
+                wl.hunter_weapon_count, wl.paid_weapon_count
             ))
+        else
+            imgui.text(T("白名单状态：等待游戏装备表与 DLC 映射就绪...", "Whitelists: Waiting for game equip & DLC tables..."))
+        end
+
+        imgui.text(string.format(
+            T("本次运行生效：猎人防具 %d（穿戴 %d）| 随从 %d（穿戴 %d）| 猎人武器 %d（列表 %d）| 位还原异常 %d",
+              "Session Hits: HunterArmor=%d (equip=%d) | Palico=%d (equip=%d) | Weapon=%d (box=%d) | RestoreFaults=%d"),
+            hit_counts.hunter_armor + hit_counts.hunter_armor_flag, hit_counts.hunter_armor_equip,
+            hit_counts.otomo_armor + hit_counts.otomo_weapon + hit_counts.otomo_armor_flag, hit_counts.otomo_equip,
+            hit_counts.hunter_weapon + hit_counts.hunter_weapon_open + hit_counts.hunter_artian_open, hit_counts.hunter_weapon_box,
+            bitset_restore_failures
+        ))
+
+        imgui.text(T(
+            "说明：本 Mod 不向持有位集永久写入未解锁位；当前穿戴的外观槽位由游戏按常规保存，禁用/卸载后原生检查可能脱下未制作外观。",
+            "Note: Ownership bitflags are never permanently unlocked; active worn slots save normally and may be unequipped by vanilla after uninstall."
+        ))
+
+        local _, sh = imgui.checkbox(T("查看 Hook 与字体状态", "Show Hook & Font Status"), show_hooks)
+        show_hooks = sh
+        if show_hooks then
+            imgui.text(string.format("  CJK Font: %s (%s)", tostring(cjk_font_ready), tostring(loaded_font_name or "none")))
             for k, v in pairs(hook_status) do
                 imgui.text("  " .. k .. " => " .. v)
             end
@@ -939,7 +1655,5 @@ re.on_draw_ui(function()
         imgui.tree_pop()
     end
 
-    if ui_font then imgui.pop_font() end
+    if pushed then pcall(imgui.pop_font) end
 end)
-
-log.info(string.format("[%s] Loaded v%s (use_zh=%s)", MOD_ID, VERSION, tostring(use_zh)))

@@ -58,6 +58,6 @@ Windows Steam 标题 **1.043.00.0** · Build **26623353** · REFramework Nightly
 
 [editions/live-verified](editions/live-verified/README.md) 收录了由 **绿叶苦瓜**（[@kirikikiri](https://github.com/kirikikiri)）在 Steam 1.043.00.0（Build 26623353）实机验证通过的轻量独立合集（不改动上方 0.1.3 的任何代码、压缩包或测试）：
 
-- **4 个实机验证轻量版**：自选随机猫饭技能、怪物最低合法血量、外观幻化全解锁（含猎人防具/武器与随从防具/武器）、减少属性武器攻击特效（单包 6~9 KB，动态枚举不锁死 TDB 版本）。
-- **2 个新增扩展模组**：[减少/删除武器命中粉尘特效](editions/live-verified/mods/MHWilds_ReduceHitDustVFX/README.md)、[屏蔽远程武器「强四射击」音效](editions/live-verified/mods/MHWilds_MuteTetradShotSFX/README.md)（可直接与主目录 0.1.3 模组混搭共用）。
+- **4 个实机验证轻量版**：自选随机猫饭技能、怪物最低合法血量（单人/初始任务房主，含房主迁移锁死保护）、常规非 DLC 外观幻化解锁（猎人防具/武器与随从防具/武器，保留付费 DLC 原生校验）、减少属性武器攻击特效（单包 7~14 KB，不内置大体积字体）。
+- **2 个新增扩展模组**：[减少/删除武器命中粉尘特效](editions/live-verified/mods/MHWilds_ReduceHitDustVFX/README.md)、[屏蔽远程武器「强四射击」音效](editions/live-verified/mods/MHWilds_MuteTetradShotSFX/README.md)（独立单文件脚本，详见 [说明与验证边界](editions/live-verified/README.md)）。
 - **互斥提醒**：与上方 0.1.3 同功能的四个模组在 FMM 中请二选一启用，切勿同时勾选两套。详阅 [实机验证轻量版说明与下载](editions/live-verified/README.md)。

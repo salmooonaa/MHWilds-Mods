@@ -8,7 +8,7 @@
 
 local MOD_ID = "mhws_reduce_hit_dust_vfx"
 local CONFIG_PATH = MOD_ID .. ".json"
-local VERSION = "1.0.1"
+local VERSION = "1.0.2"
 
 --------------------------------------------------------------------------------
 -- Configuration
@@ -37,6 +37,7 @@ local config = {
     filter_melee = true,          -- SLASH / BLOW / STAB / PARRY
     filter_ranged = true,         -- SHOT / ARROW / SHELL
 
+    ui_lang = "auto",             -- "auto" (English unless verified CJK font), "en", "zh"
     debug_log = false,
 }
 
@@ -49,7 +50,11 @@ local function load_config()
     if ok and type(loaded) == "table" then
         for k, v in pairs(loaded) do
             if config[k] ~= nil and type(v) == type(config[k]) then
-                config[k] = v
+                if k == "ui_lang" then
+                    if v == "auto" or v == "en" or v == "zh" then config[k] = v end
+                else
+                    config[k] = v
+                end
             end
         end
     else
@@ -60,7 +65,7 @@ end
 load_config()
 
 --------------------------------------------------------------------------------
--- CJK Font Loader (reuses NotoSansSC if present, falls back cleanly to English)
+-- Reliable CJK Font Loader (verifies real glyph width; never assumes index 0 == CJK)
 --------------------------------------------------------------------------------
 local CJK_RANGES = {
     0x0020, 0x00FF,
@@ -71,24 +76,68 @@ local CJK_RANGES = {
     0,
 }
 
+local FONT_CANDIDATES = { "NotoSansSC-Regular.otf", "NotoSansSC-Bold.otf" }
+local font_candidates_loaded = {}
+local font_probe_attempts = 0
 local ui_font = nil
-local use_zh = false
+local cjk_font_ready = false
+local loaded_font_name = nil
 
 do
-    if type(imgui.load_font) == "function" then
-        for _, fname in ipairs({ "NotoSansSC-Regular.otf", "NotoSansSC-Bold.otf" }) do
+    if imgui and type(imgui.load_font) == "function" then
+        for _, fname in ipairs(FONT_CANDIDATES) do
             local ok, f = pcall(imgui.load_font, fname, 18, CJK_RANGES)
-            if ok and f then
-                ui_font = f
-                use_zh = true
-                break
+            if ok and type(f) == "number" and f >= 0 then
+                font_candidates_loaded[#font_candidates_loaded + 1] = { name = fname, id = f }
             end
         end
     end
 end
 
+local function font_renders_cjk(font_id)
+    if not imgui or type(imgui.push_font) ~= "function" or type(imgui.pop_font) ~= "function"
+        or type(imgui.calc_text_size) ~= "function" then
+        return false
+    end
+    local ok, is_cjk = pcall(function()
+        imgui.push_font(font_id)
+        local ok2, res = pcall(function()
+            local s_cjk = imgui.calc_text_size("怪物猎人荒野")
+            local s_q   = imgui.calc_text_size("??????")
+            local w_cjk = s_cjk and (s_cjk.x or s_cjk[1]) or 0
+            local w_q   = s_q   and (s_q.x   or s_q[1])   or 0
+            return type(w_cjk) == "number" and type(w_q) == "number"
+                and w_cjk > 0 and w_q > 0
+                and math.abs(w_cjk - w_q) > 2.0
+                and w_cjk > w_q * 1.2
+        end)
+        pcall(imgui.pop_font)
+        return ok2 and res == true
+    end)
+    return ok and is_cjk == true
+end
+
+local function ensure_font_probed()
+    if cjk_font_ready or font_probe_attempts >= 3 then return end
+    font_probe_attempts = font_probe_attempts + 1
+    for _, cand in ipairs(font_candidates_loaded) do
+        if font_renders_cjk(cand.id) then
+            ui_font = cand.id
+            cjk_font_ready = true
+            loaded_font_name = cand.name
+            return
+        end
+    end
+end
+
+local function use_zh_ui()
+    if config.ui_lang == "en" then return false end
+    if config.ui_lang == "zh" then return true end
+    return cjk_font_ready
+end
+
 local function T(zh, en)
-    return use_zh and zh or en
+    return use_zh_ui() and zh or en
 end
 
 --------------------------------------------------------------------------------
@@ -267,33 +316,63 @@ local function should_throttle(key)
 end
 
 local function apply_overwrite_params(ow_params, hide_all, scale_val, disable_sub)
-    if not ow_params then return end
-    pcall(function()
+    if not ow_params then return nil end
+    local ok, restore = pcall(function()
         local bf = ow_params:get_field("_BitFlag")
-        local cur_bits = bf and bf:get_field("_Value") or 0
-        local new_bits = cur_bits
+        if not bf then return nil end
+        local orig_bits = bf:get_field("_Value")
+        local orig_scale = ow_params:get_field("_Scale")
+        if type(orig_bits) ~= "number" or type(orig_scale) ~= "number" then
+            return nil
+        end
+
+        local new_bits = orig_bits
+        local scale_changed = false
 
         if hide_all then
             ow_params:set_field("_Scale", 0.0)
             new_bits = new_bits | BIT_SCALE | BIT_DISABLE_MAIN | BIT_DISABLE_SUB
+            scale_changed = true
         else
             if scale_val and scale_val < 0.999 then
-                local cur_scale = tonumber(ow_params:get_field("_Scale")) or 1.0
-                if (cur_bits & BIT_SCALE) ~= 0 and cur_scale > 0.01 then
-                    ow_params:set_field("_Scale", cur_scale * scale_val)
+                if (orig_bits & BIT_SCALE) ~= 0 and orig_scale > 0.01 then
+                    ow_params:set_field("_Scale", orig_scale * scale_val)
                 else
                     ow_params:set_field("_Scale", scale_val)
                 end
                 new_bits = new_bits | BIT_SCALE
+                scale_changed = true
             end
             if disable_sub then
                 new_bits = new_bits | BIT_DISABLE_SUB
             end
         end
 
-        if new_bits ~= cur_bits and bf then
+        if new_bits ~= orig_bits then
             bf:set_field("_Value", new_bits)
             ow_params:set_field("_BitFlag", bf)
+        end
+
+        if scale_changed or new_bits ~= orig_bits then
+            return {
+                ow = ow_params,
+                orig_scale = orig_scale,
+                orig_bits = orig_bits,
+            }
+        end
+        return nil
+    end)
+    return ok and restore or nil
+end
+
+local function restore_overwrite_params(restore)
+    if not restore or not restore.ow then return end
+    pcall(function()
+        restore.ow:set_field("_Scale", restore.orig_scale)
+        local bf = restore.ow:get_field("_BitFlag")
+        if bf then
+            bf:set_field("_Value", restore.orig_bits)
+            restore.ow:set_field("_BitFlag", bf)
         end
     end)
 end
@@ -337,35 +416,35 @@ local function evaluate_pre(kind, info, ow_params)
     if not is_info_active(info) then return nil end
 
     if config.mode == 2 then
-        -- Completely hide hit dust (pure visual kill, keeps valid container)
-        apply_overwrite_params(ow_params, true, 0.0, true)
+        -- Completely hide hit dust (pure visual kill, keeps valid container; restores ow_params in POST)
+        local restore = apply_overwrite_params(ow_params, true, 0.0, true)
         stats.hidden_count = stats.hidden_count + 1
-        return { hide = true }
+        return { hide = true, restore = restore }
     end
 
     -- Multi-hit throttle (in Mode 1 & Mode 3): rapidly repeating dust puffs are silently hidden
     local tkey = kind .. ":" .. info.cat
     if should_throttle(tkey) then
-        apply_overwrite_params(ow_params, true, 0.0, true)
+        local restore = apply_overwrite_params(ow_params, true, 0.0, true)
         stats.hidden_count = stats.hidden_count + 1
-        return { hide = true }
+        return { hide = true, restore = restore }
     end
 
     if config.mode == 3 then
         -- Translucent fade + shrink
         local sc = config.effect_scale
         local spd = config.play_speed
-        apply_overwrite_params(ow_params, false, sc, config.disable_sub_layer)
+        local restore = apply_overwrite_params(ow_params, false, sc, config.disable_sub_layer)
         stats.reduced_count = stats.reduced_count + 1
-        return { hide = false, scale = sc, speed = spd, alpha = config.fade_alpha }
+        return { hide = false, scale = sc, speed = spd, alpha = config.fade_alpha, restore = restore }
     end
 
     -- Mode 1: Scale + Speedup + Sub-layer Strip
     local sc = config.effect_scale
     local spd = config.play_speed
-    apply_overwrite_params(ow_params, false, sc, config.disable_sub_layer)
+    local restore = apply_overwrite_params(ow_params, false, sc, config.disable_sub_layer)
     stats.reduced_count = stats.reduced_count + 1
-    return { hide = false, scale = sc, speed = spd }
+    return { hide = false, scale = sc, speed = spd, restore = restore }
 end
 
 --------------------------------------------------------------------------------
@@ -426,6 +505,7 @@ install_hook(
         local act = st["dust_hit_act"]
         st["dust_hit_act"] = nil
         if act then
+            if act.restore then restore_overwrite_params(act.restore) end
             apply_post_container(safe_to_managed(retval), act)
         end
         return retval
@@ -450,6 +530,7 @@ install_hook(
         local act = st["dust_cmn_act"]
         st["dust_cmn_act"] = nil
         if act then
+            if act.restore then restore_overwrite_params(act.restore) end
             apply_post_container(safe_to_managed(retval), act)
         end
         return retval
@@ -475,6 +556,7 @@ install_hook(
         local act = st["dust_dmg_act"]
         st["dust_dmg_act"] = nil
         if act then
+            if act.restore then restore_overwrite_params(act.restore) end
             apply_post_container(safe_to_managed(retval), act)
         end
         return retval
@@ -510,8 +592,19 @@ local MODE_LABELS_EN = {
     "Translucent Fade + Shrink",
 }
 
+local LANG_ITEMS = { "Auto (EN fallback)", "English", "中文 (NotoSansSC)" }
+local LANG_VALUES = { "auto", "en", "zh" }
+local function lang_to_idx(val)
+    for i, v in ipairs(LANG_VALUES) do if v == val then return i end end
+    return 1
+end
+
 re.on_draw_ui(function()
-    if ui_font then imgui.push_font(ui_font) end
+    ensure_font_probed()
+    local pushed = false
+    if use_zh_ui() and ui_font ~= nil then
+        pushed = pcall(imgui.push_font, ui_font)
+    end
 
     local title = T(
         "减少/删除武器命中粉尘特效 (Reduce Hit Dust VFX) v" .. VERSION,
@@ -546,7 +639,7 @@ re.on_draw_ui(function()
             end
 
             imgui.separator()
-            local cm, vm = imgui.combo(T("处理模式", "Mode"), config.mode, use_zh and MODE_LABELS_ZH or MODE_LABELS_EN)
+            local cm, vm = imgui.combo(T("处理模式", "Mode"), config.mode, use_zh_ui() and MODE_LABELS_ZH or MODE_LABELS_EN)
             if cm then config.mode = vm; changed = true end
 
             if config.mode == 1 or config.mode == 3 then
@@ -626,11 +719,19 @@ re.on_draw_ui(function()
             stats.reduced_count, stats.hidden_count, stats.ground_smoke_blocked
         ))
 
+        local cl, li = imgui.combo(
+            T("界面语言 / UI Language", "UI Language"),
+            lang_to_idx(config.ui_lang),
+            LANG_ITEMS
+        )
+        if cl and LANG_VALUES[li] then config.ui_lang = LANG_VALUES[li]; changed = true end
+
         local _, sd = imgui.checkbox(T("查看识别数量与 Hook 状态", "Show Classified Counts & Hook Status"), show_diag)
         show_diag = sd
         if show_diag then
-            imgui.text(string.format("  HitDust=%d | ShellDust=%d | PartDebris=%d",
-                stats.hit_classified, stats.common_classified, stats.damage_classified))
+            imgui.text(string.format("  HitDust=%d | ShellDust=%d | PartDebris=%d | CJKFont=%s (%s)",
+                stats.hit_classified, stats.common_classified, stats.damage_classified,
+                tostring(cjk_font_ready), tostring(loaded_font_name or "none")))
             for k, v in pairs(hook_status) do
                 imgui.text("  " .. k .. " => " .. v)
             end
@@ -640,7 +741,7 @@ re.on_draw_ui(function()
         imgui.tree_pop()
     end
 
-    if ui_font then imgui.pop_font() end
+    if pushed then pcall(imgui.pop_font) end
 end)
 
-log.info(string.format("[%s] Loaded v%s (use_zh=%s)", MOD_ID, VERSION, tostring(use_zh)))
+log.info(string.format("[%s] Loaded v%s (lang=%s)", MOD_ID, VERSION, config.ui_lang))
