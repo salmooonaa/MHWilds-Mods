@@ -8,7 +8,7 @@
 
 local MOD_ID = "mhws_reduce_hit_dust_vfx"
 local CONFIG_PATH = MOD_ID .. ".json"
-local VERSION = "1.0.2"
+local VERSION = "1.0.3"
 
 --------------------------------------------------------------------------------
 -- Configuration
@@ -315,9 +315,40 @@ local function should_throttle(key)
     return false
 end
 
+local function restore_overwrite_params(restore)
+    if not restore or not restore.ow then return end
+    if restore.wrote_scale ~= false then
+        local ok_s, err_s = pcall(function()
+            restore.ow:set_field("_Scale", restore.orig_scale)
+        end)
+        if not ok_s then
+            log.error("[" .. MOD_ID .. "] Failed to restore _Scale: " .. tostring(err_s))
+        end
+    end
+    if restore.wrote_bits_val ~= false or restore.wrote_bits_field ~= false then
+        local ok_bf, bf = pcall(function() return restore.ow:get_field("_BitFlag") end)
+        if ok_bf and bf then
+            if restore.wrote_bits_val ~= false then
+                local ok_v, err_v = pcall(function() bf:set_field("_Value", restore.orig_bits) end)
+                if not ok_v then
+                    log.error("[" .. MOD_ID .. "] Failed to restore _BitFlag._Value: " .. tostring(err_v))
+                end
+            end
+            if restore.wrote_bits_field ~= false then
+                local ok_f, err_f = pcall(function() restore.ow:set_field("_BitFlag", bf) end)
+                if not ok_f then
+                    log.error("[" .. MOD_ID .. "] Failed to restore _BitFlag field: " .. tostring(err_f))
+                end
+            end
+        end
+    end
+end
+
 local function apply_overwrite_params(ow_params, hide_all, scale_val, disable_sub)
     if not ow_params then return nil end
-    local ok, restore = pcall(function()
+
+    -- Phase 1: Capture complete original snapshot BEFORE any mutation (P2-6)
+    local ok_snap, snapshot = pcall(function()
         local bf = ow_params:get_field("_BitFlag")
         if not bf then return nil end
         local orig_bits = bf:get_field("_Value")
@@ -325,56 +356,77 @@ local function apply_overwrite_params(ow_params, hide_all, scale_val, disable_su
         if type(orig_bits) ~= "number" or type(orig_scale) ~= "number" then
             return nil
         end
+        return {
+            ow = ow_params,
+            orig_scale = orig_scale,
+            orig_bits = orig_bits,
+            wrote_scale = false,
+            wrote_bits_val = false,
+            wrote_bits_field = false,
+        }
+    end)
+    if not ok_snap or not snapshot then return nil end
 
-        local new_bits = orig_bits
-        local scale_changed = false
+    -- Phase 2: Compute target values purely in Lua before touching native fields
+    local orig_bits = snapshot.orig_bits
+    local orig_scale = snapshot.orig_scale
+    local new_bits = orig_bits
+    local need_scale = false
+    local target_scale = orig_scale
 
-        if hide_all then
-            ow_params:set_field("_Scale", 0.0)
-            new_bits = new_bits | BIT_SCALE | BIT_DISABLE_MAIN | BIT_DISABLE_SUB
-            scale_changed = true
-        else
-            if scale_val and scale_val < 0.999 then
-                if (orig_bits & BIT_SCALE) ~= 0 and orig_scale > 0.01 then
-                    ow_params:set_field("_Scale", orig_scale * scale_val)
-                else
-                    ow_params:set_field("_Scale", scale_val)
-                end
-                new_bits = new_bits | BIT_SCALE
-                scale_changed = true
+    if hide_all then
+        target_scale = 0.0
+        new_bits = new_bits | BIT_SCALE | BIT_DISABLE_MAIN | BIT_DISABLE_SUB
+        need_scale = true
+    else
+        if scale_val and scale_val < 0.999 then
+            if (orig_bits & BIT_SCALE) ~= 0 and orig_scale > 0.01 then
+                target_scale = orig_scale * scale_val
+            else
+                target_scale = scale_val
             end
-            if disable_sub then
-                new_bits = new_bits | BIT_DISABLE_SUB
-            end
+            new_bits = new_bits | BIT_SCALE
+            need_scale = true
         end
+        if disable_sub then
+            new_bits = new_bits | BIT_DISABLE_SUB
+        end
+    end
 
-        if new_bits ~= orig_bits then
-            bf:set_field("_Value", new_bits)
-            ow_params:set_field("_BitFlag", bf)
-        end
-
-        if scale_changed or new_bits ~= orig_bits then
-            return {
-                ow = ow_params,
-                orig_scale = orig_scale,
-                orig_bits = orig_bits,
-            }
-        end
+    local need_bits = (new_bits ~= orig_bits)
+    if not need_scale and not need_bits then
         return nil
-    end)
-    return ok and restore or nil
-end
+    end
 
-local function restore_overwrite_params(restore)
-    if not restore or not restore.ow then return end
-    pcall(function()
-        restore.ow:set_field("_Scale", restore.orig_scale)
-        local bf = restore.ow:get_field("_BitFlag")
-        if bf then
-            bf:set_field("_Value", restore.orig_bits)
-            restore.ow:set_field("_BitFlag", bf)
+    -- Phase 3: Apply each field in isolated pcall; roll back immediately on ANY partial write error
+    if need_scale then
+        local ok_s, err_s = pcall(function()
+            ow_params:set_field("_Scale", target_scale)
+        end)
+        if not ok_s then
+            log.error("[" .. MOD_ID .. "] Failed to write _Scale: " .. tostring(err_s))
+            return nil
         end
-    end)
+        snapshot.wrote_scale = true
+    end
+
+    if need_bits then
+        local ok_b, err_b = pcall(function()
+            local bf = ow_params:get_field("_BitFlag")
+            if not bf then error("_BitFlag unavailable before write") end
+            bf:set_field("_Value", new_bits)
+            snapshot.wrote_bits_val = true
+            ow_params:set_field("_BitFlag", bf)
+            snapshot.wrote_bits_field = true
+        end)
+        if not ok_b then
+            log.error("[" .. MOD_ID .. "] Partial overwrite error updating _BitFlag (" .. tostring(err_b) .. "); rolling back")
+            restore_overwrite_params(snapshot)
+            return nil
+        end
+    end
+
+    return snapshot
 end
 
 local function make_alpha_color(alpha_f)

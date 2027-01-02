@@ -7,7 +7,7 @@
 
 local MOD_ID = "mhws_lowest_legal_hp"
 local CONFIG_PATH = MOD_ID .. ".json"
-local VERSION = "1.0.4"
+local VERSION = "1.0.5"
 local STORAGE_KEY = "__" .. MOD_ID .. "_ctx"
 local APPLY_KEY = "__" .. MOD_ID .. "_apply"
 
@@ -293,9 +293,16 @@ local function log_debug(msg)
 end
 
 --------------------------------------------------------------------------------
--- Independent Quest Session / Host / Host-Migration Verification (P1-2)
+-- Independent Quest Session / Host / Host-Migration Verification (P1-3 & P2-5)
+-- - Requires observing a clean offline/solo state before trusting an online quest
+--   as "Initial Quest Host", so REFramework Reset scripts after host migration
+--   can NEVER re-enable HP edits for the current online hunt.
+-- - Checks IsQuestJoinWait BEFORE the solo/online split so join-in-progress states
+--   can NEVER be misclassified as Solo.
 --------------------------------------------------------------------------------
 local host_guard = {
+    verified_clean_before_quest = false,
+    loaded_mid_online_quest = false,
     online_active = false,
     initial_host_idx = nil,
     started_as_client = false,
@@ -355,10 +362,22 @@ local function read_session_snapshot()
         return nil, "incomplete_session_param"
     end
 
+    -- Optional native guest join-sync packet indicator on cQuestSession.QuestJoinMemberList
+    local recv_join_sync = false
+    local ok_jm, join_list = safe_field_strict(q, "QuestJoinMemberList")
+    if ok_jm and join_list ~= nil then
+        local ok_rj, rj = safe_field_strict(join_list, "_IsRecvJoinSyncPacket")
+        if ok_rj and rj == true then
+            recv_join_sync = true
+        end
+    end
+
+    -- Always inspect _LocalSession.IsQuestJoinWait when _LocalSession exists (P2-5!),
+    -- and strictly require both IsQuestJoinWait & IsQuestHost when is_local == true.
     local local_sess, local_host = nil, false
     local local_join_wait = false
+    local ok_ls, ls = safe_field_strict(service, "_LocalSession")
     if is_local then
-        local ok_ls, ls = safe_field_strict(service, "_LocalSession")
         if not ok_ls or ls == nil then return nil, "no_local_session" end
         local_sess = ls
         local ok_jw, jw = safe_field_strict(ls, "IsQuestJoinWait")
@@ -368,18 +387,29 @@ local function read_session_snapshot()
         end
         local_join_wait = jw
         local_host = lh
+    elseif ok_ls and ls ~= nil then
+        local_sess = ls
+        local ok_jw, jw = safe_field_strict(ls, "IsQuestJoinWait")
+        if ok_jw then
+            if type(jw) == "boolean" then
+                local_join_wait = jw
+            elseif jw ~= nil then
+                return nil, "invalid_join_wait_flag"
+            end
+        end
     end
 
     local nid = safe_address(net)
     local sid = safe_address(service)
     local qid = safe_address(q)
-    local lid = is_local and safe_address(local_sess) or 0
+    local lid = is_local and safe_address(local_sess) or (local_sess and safe_address(local_sess) or 0)
     if not nid or not sid or not qid or (is_local and not lid) then
         return nil, "invalid_session_addr"
     end
 
-    local stamp = string.format("%d/%d/%d/%d/%d/%d/%d/%d",
-        nid, sid, qid, lid, s_state, me_idx, host_idx, local_host and 1 or 0)
+    local stamp = string.format("%d/%d/%d/%d/%d/%d/%d/%d/%d/%d",
+        nid, sid, qid, lid, s_state, me_idx, host_idx,
+        local_host and 1 or 0, local_join_wait and 1 or 0, recv_join_sync and 1 or 0)
     return {
         stamp = stamp,
         service = service,
@@ -389,27 +419,56 @@ local function read_session_snapshot()
         host = host_idx,
         local_host = local_host,
         local_join_wait = local_join_wait,
+        recv_join_sync = recv_join_sync,
     }, nil
 end
 
-local function update_host_migration_latch(snap, online, is_host_now)
-    if online == false and snap.state == E.STATE_INACT and snap.me == -1 and snap.host == -1 then
-        -- Cleanly returned to offline/solo state between quests; reset quest client taint
+local function is_clean_offline_state(snap, online, multi)
+    return snap ~= nil
+        and online == false
+        and multi == false
+        and snap.state == E.STATE_INACT
+        and snap.me == -1
+        and snap.host == -1
+        and snap.local_join_wait == false
+        and snap.recv_join_sync == false
+end
+
+local function update_host_migration_latch(snap, online, multi, is_host_now)
+    if not snap then return end
+    -- Join-wait / join-sync always taints as client and NEVER resets host_guard to clean solo!
+    if snap.local_join_wait == true or snap.recv_join_sync == true then
+        host_guard.started_as_client = true
+        if online == true then
+            host_guard.online_active = true
+        end
+        return
+    end
+
+    if is_clean_offline_state(snap, online, multi) then
+        -- Cleanly in offline/solo state between quests; safe to clear prior quest taint
+        host_guard.verified_clean_before_quest = true
+        host_guard.loaded_mid_online_quest = false
         host_guard.online_active = false
         host_guard.initial_host_idx = nil
         host_guard.started_as_client = false
         host_guard.host_migrated = false
         return
     end
+
     if online == true then
         if not host_guard.online_active then
             host_guard.online_active = true
             host_guard.initial_host_idx = snap.host
-            if not is_host_now or snap.local_join_wait then
+            if not host_guard.verified_clean_before_quest then
+                -- Script loaded/reloaded mid-online-quest without observing clean quest start (P1-3!)
+                host_guard.loaded_mid_online_quest = true
+            end
+            if not is_host_now or (not snap.is_local and snap.me ~= 0) then
                 host_guard.started_as_client = true
             end
         else
-            if not is_host_now or snap.local_join_wait then
+            if not is_host_now then
                 host_guard.started_as_client = true
             end
             if host_guard.initial_host_idx ~= nil and snap.host ~= host_guard.initial_host_idx then
@@ -419,13 +478,96 @@ local function update_host_migration_latch(snap, online, is_host_now)
     end
 end
 
+local function poll_session_guard(is_startup_probe)
+    local snap = read_session_snapshot()
+    if not snap then return end
+
+    if snap.local_join_wait == true or snap.recv_join_sync == true then
+        host_guard.started_as_client = true
+        if is_startup_probe then
+            host_guard.loaded_mid_online_quest = true
+            host_guard.last_role = "blocked"
+            host_guard.last_reason = snap.local_join_wait and "quest_join_wait" or "received_join_sync"
+        end
+        return
+    end
+
+    local ok_on, online = pcall(function()
+        return snap.service:call("isOnline(app.net_session_manager.SESSION_TYPE)", E.SESS_QUEST)
+    end)
+    local ok_mp, multi = pcall(function()
+        return snap.service:call("isMultiplay(app.net_session_manager.SESSION_TYPE)", E.SESS_QUEST)
+    end)
+    if not ok_on or type(online) ~= "boolean" then return end
+
+    if online == false then
+        if ok_mp and type(multi) == "boolean" then
+            if is_clean_offline_state(snap, false, multi) then
+                update_host_migration_latch(snap, false, false, true)
+                if is_startup_probe then
+                    host_guard.last_role = "solo"
+                    host_guard.last_reason = "ok_solo"
+                end
+            elseif is_startup_probe then
+                host_guard.loaded_mid_online_quest = true
+                host_guard.last_role = "blocked"
+                host_guard.last_reason = "loaded_mid_transition"
+            end
+        end
+        return
+    end
+
+    -- online == true
+    local ok_qh, is_qhost = pcall(function()
+        return snap.service:call("isQuestSessionHost(System.Boolean)", true)
+    end)
+    local ok_sh, is_shost = pcall(function()
+        return snap.service:call("isSessionHost(app.net_session_manager.SESSION_TYPE, System.Boolean)", E.SESS_QUEST, true)
+    end)
+    local structural_host = snap.is_local
+        and ((not snap.local_join_wait) and snap.local_host == true)
+        or (snap.state == E.STATE_ACT and snap.me >= 0 and snap.me == snap.host)
+    local confirmed_host = structural_host and ok_qh and (is_qhost == true) and ok_sh and (is_shost == true)
+
+    if is_startup_probe then
+        -- Script was loaded/reloaded while already inside an active online quest -> fail closed!
+        host_guard.verified_clean_before_quest = false
+        host_guard.loaded_mid_online_quest = true
+        host_guard.online_active = true
+        host_guard.initial_host_idx = snap.host
+        if not confirmed_host or (not snap.is_local and snap.me ~= 0) then
+            host_guard.started_as_client = true
+        end
+        host_guard.last_role = "unverified-online-blocked"
+        host_guard.last_reason = "loaded_mid_online_quest"
+        return
+    end
+
+    update_host_migration_latch(snap, true, (ok_mp and multi == true), confirmed_host)
+end
+
 -- Returns role_tag ("solo" | "quest-host" | "local-host"), session_stamp, reason
--- Fails CLOSED (returns nil) on unknown, guest, transitioning, ending, or migrated-host states.
+-- Fails CLOSED (returns nil) on unknown, join-wait, guest, transitioning, ending,
+-- migrated-host, or mid-online-quest script reload states.
 local function verify_session_authority()
     local snap, err = read_session_snapshot()
     if not snap then
         host_guard.last_role = "blocked"
         host_guard.last_reason = err or "session_unavailable"
+        return nil, nil, host_guard.last_reason
+    end
+
+    -- Unified transition / join-wait checks BEFORE solo vs online branch (P2-5!)
+    if snap.local_join_wait == true then
+        host_guard.started_as_client = true
+        host_guard.last_role = "blocked"
+        host_guard.last_reason = "quest_join_wait"
+        return nil, nil, host_guard.last_reason
+    end
+    if snap.recv_join_sync == true then
+        host_guard.started_as_client = true
+        host_guard.last_role = "blocked"
+        host_guard.last_reason = "received_join_sync"
         return nil, nil, host_guard.last_reason
     end
 
@@ -438,16 +580,17 @@ local function verify_session_authority()
         return nil, nil, host_guard.last_reason
     end
 
+    local ok_mp, multi = pcall(function()
+        return snap.service:call("isMultiplay(app.net_session_manager.SESSION_TYPE)", E.SESS_QUEST)
+    end)
+
     if online == false then
-        local ok_mp, multi = pcall(function()
-            return snap.service:call("isMultiplay(app.net_session_manager.SESSION_TYPE)", E.SESS_QUEST)
-        end)
-        if not ok_mp or multi ~= false or snap.state ~= E.STATE_INACT or snap.me ~= -1 or snap.host ~= -1 then
+        if not ok_mp or not is_clean_offline_state(snap, false, multi) then
             host_guard.last_role = "blocked"
             host_guard.last_reason = "offline_state_mismatch"
             return nil, nil, host_guard.last_reason
         end
-        update_host_migration_latch(snap, false, true)
+        update_host_migration_latch(snap, false, false, true)
         -- Re-read snapshot to guard against mid-query transition
         local snap2 = read_session_snapshot()
         if not snap2 or snap2.stamp ~= snap.stamp then
@@ -473,11 +616,16 @@ local function verify_session_authority()
     end
     local confirmed_host = structural_host and ok_qh and (is_qhost == true) and ok_sh and (is_shost == true)
 
-    update_host_migration_latch(snap, true, confirmed_host)
+    update_host_migration_latch(snap, true, (ok_mp and multi == true), confirmed_host)
 
     if not config.allow_quest_host then
         host_guard.last_role = "blocked"
         host_guard.last_reason = "quest_host_disabled_by_user"
+        return nil, nil, host_guard.last_reason
+    end
+    if host_guard.loaded_mid_online_quest or not host_guard.verified_clean_before_quest then
+        host_guard.last_role = "unverified-online-blocked"
+        host_guard.last_reason = "unverified_online_origin"
         return nil, nil, host_guard.last_reason
     end
     if host_guard.started_as_client or host_guard.host_migrated then
@@ -490,6 +638,12 @@ local function verify_session_authority()
         host_guard.last_reason = "not_quest_host"
         return nil, nil, host_guard.last_reason
     end
+    if not snap.is_local and snap.me ~= 0 then
+        host_guard.started_as_client = true
+        host_guard.last_role = "guest"
+        host_guard.last_reason = "non_initial_member_slot"
+        return nil, nil, host_guard.last_reason
+    end
 
     local snap2 = read_session_snapshot()
     if not snap2 or snap2.stamp ~= snap.stamp then
@@ -500,6 +654,9 @@ local function verify_session_authority()
     host_guard.last_reason = "ok_" .. role
     return role, snap.stamp, host_guard.last_reason
 end
+
+-- Probe session immediately at script startup (detects Reset scripts mid-online-quest!)
+poll_session_guard(true)
 
 --------------------------------------------------------------------------------
 -- Difficulty2 Table Introspection (Strict Validation; Zero Silent Fallbacks)
@@ -1179,26 +1336,8 @@ install_hook(
 if re and type(re.on_frame) == "function" then
     re.on_frame(function()
         frame_count = frame_count + 1
-        if (not host_guard.online_active) or (frame_count % 10) == 0 then
-            local snap = read_session_snapshot()
-            if snap then
-                local ok_on, online = pcall(function()
-                    return snap.service:call("isOnline(app.net_session_manager.SESSION_TYPE)", E.SESS_QUEST)
-                end)
-                if ok_on and type(online) == "boolean" then
-                    if online == false then
-                        update_host_migration_latch(snap, false, true)
-                    else
-                        local ok_qh, is_qhost = pcall(function()
-                            return snap.service:call("isQuestSessionHost(System.Boolean)", true)
-                        end)
-                        local structural_host = snap.is_local
-                            and ((not snap.local_join_wait) and snap.local_host == true)
-                            or (snap.state == E.STATE_ACT and snap.me >= 0 and snap.me == snap.host)
-                        update_host_migration_latch(snap, true, structural_host and ok_qh and is_qhost == true)
-                    end
-                end
-            end
+        if (not host_guard.verified_clean_before_quest) or (not host_guard.online_active) or (frame_count % 10) == 0 then
+            poll_session_guard(false)
         end
         if (frame_count % 120) == 0 then
             for addr, ticket in pairs(pending_telemetry) do
@@ -1293,7 +1432,13 @@ re.on_draw_ui(function()
             stats.calls, stats.checked, stats.locked,
             stats.skipped_role, stats.skipped_net, stats.skipped_fixed
         ))
-        if host_guard.started_as_client or host_guard.host_migrated then
+        if host_guard.loaded_mid_online_quest then
+            imgui.text_colored(
+                T("脚本在联机任务中途加载/重载，无法确认是否为初始房主：本场任务已自动跳过，返回据点/单人状态开启新任务后恢复。",
+                  "Script loaded/reloaded mid-online-quest (cannot verify initial host): HP edits paused until next fresh quest."),
+                0xFF66CCFF
+            )
+        elseif host_guard.started_as_client or host_guard.host_migrated then
             imgui.text_colored(
                 T("检测到本场任务以客机加入或发生房主迁移：已锁定跳过，绝不改动怪物血量。",
                   "Host migration / guest join detected for this quest: HP edits locked OFF."),

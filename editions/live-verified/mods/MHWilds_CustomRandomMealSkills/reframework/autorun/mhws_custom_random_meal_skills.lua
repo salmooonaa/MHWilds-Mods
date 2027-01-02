@@ -6,25 +6,47 @@
 
 local MOD_ID = "mhws_custom_random_meal_skills"
 local CONFIG_PATH = MOD_ID .. ".json"
-local VERSION = "1.0.3"
+local VERSION = "1.0.4"
+local PRESET_COUNT = 5
 
 --------------------------------------------------------------------------------
--- Configuration & Presets
+-- Configuration & Presets (5 Presets; Strict Per-Ingredient Legality Always Enforced)
 --------------------------------------------------------------------------------
+local function make_default_presets()
+    local list = {}
+    for i = 1, PRESET_COUNT do
+        list[i] = { name = string.format("预设 %d (Preset %d)", i, i), slot1 = 0, slot2 = 0 }
+    end
+    return list
+end
+
 local config = {
     enabled = true,
     slot1_skill = 0,         -- 0 = keep vanilla random; otherwise app.MealDef.SKILL enum id
     slot2_skill = 0,         -- 0 = keep vanilla random; otherwise app.MealDef.SKILL enum id
-    strict_table_match = true, -- true = only replace if chosen skill exists in the exact rolled RANDOM_SKILL_TBL_Fixed
-    allow_all_random_tables_in_ui = false, -- false = show skills from self-cooking tables only; true = show all MealSkillRandomTable skills
+    allow_all_random_tables_in_ui = false, -- Display-only: inspect all MealSkillRandomTable skills; writes ALWAYS enforce current ingredient table!
     ui_lang = "auto",          -- "auto" (English unless verified CJK font), "en", "zh"
     debug_log = false,
-    presets = {
-        { name = "预设 1 (Preset 1)", slot1 = 0, slot2 = 0 },
-        { name = "预设 2 (Preset 2)", slot1 = 0, slot2 = 0 },
-        { name = "预设 3 (Preset 3)", slot1 = 0, slot2 = 0 },
-    },
+    presets = make_default_presets(),
 }
+
+local function normalize_presets(raw_presets)
+    local out = make_default_presets()
+    if type(raw_presets) == "table" then
+        for i = 1, math.max(PRESET_COUNT, #raw_presets) do
+            local src = raw_presets[i]
+            if type(src) == "table" then
+                local name = (type(src.name) == "string" and #src.name > 0)
+                    and src.name
+                    or string.format("预设 %d (Preset %d)", i, i)
+                local s1 = (type(src.slot1) == "number") and math.floor(src.slot1) or 0
+                local s2 = (type(src.slot2) == "number") and math.floor(src.slot2) or 0
+                out[i] = { name = name, slot1 = s1, slot2 = s2 }
+            end
+        end
+    end
+    return out
+end
 
 local function save_config()
     pcall(json.dump_file, CONFIG_PATH, config)
@@ -34,7 +56,9 @@ local function load_config()
     local ok, loaded = pcall(json.load_file, CONFIG_PATH)
     if ok and type(loaded) == "table" then
         for k, v in pairs(loaded) do
-            if config[k] ~= nil and type(v) == type(config[k]) then
+            if k == "presets" then
+                config.presets = normalize_presets(v)
+            elseif config[k] ~= nil and type(v) == type(config[k]) then
                 if k == "ui_lang" then
                     if v == "auto" or v == "en" or v == "zh" then config[k] = v end
                 else
@@ -42,6 +66,7 @@ local function load_config()
                 end
             end
         end
+        config.presets = normalize_presets(config.presets)
     else
         save_config()
     end
@@ -506,23 +531,26 @@ local function meal_has_skill_or_mutex(meal_effect, skill_id)
     return false
 end
 
+-- Strict legality lookup (P2-4):
+-- ALWAYS requires tbl_fixed to be a verified self-cooking table AND skill_id to exist
+-- inside meal_db.by_table[tbl_fixed]. No UI checkbox or manual JSON edit can ever inject
+-- cross-table or village-feast-exclusive skills into self-cooking!
 local function find_legal_cdata(tbl_fixed, skill_id)
     if type(skill_id) ~= "number" or skill_id <= 0 then return nil, "vanilla" end
-    -- 1. Exact table match (always preferred and 100% legal for this ingredient)
+    if type(tbl_fixed) ~= "number" or not meal_db.cooking_table_ids[tbl_fixed] then
+        return nil, "illegal_table"
+    end
     local tmap = meal_db.by_table[tbl_fixed]
     if tmap and tmap[skill_id] then
         return tmap[skill_id], "exact_table"
     end
-    -- 2. Relaxed mode fallback (if user disabled strict_table_match)
-    if not config.strict_table_match then
-        if meal_db.any_cooking_cdata[skill_id] then
-            return meal_db.any_cooking_cdata[skill_id], "cooking_pool"
-        end
-        if config.allow_all_random_tables_in_ui and meal_db.any_global_cdata[skill_id] then
-            return meal_db.any_global_cdata[skill_id], "global_pool"
-        end
+    if meal_db.any_cooking_cdata[skill_id] then
+        return nil, "not_in_current_ingredient_table"
     end
-    return nil, "not_in_table"
+    if meal_db.any_global_cdata[skill_id] then
+        return nil, "feast_only_forbidden_in_cooking"
+    end
+    return nil, "unknown_skill"
 end
 
 local function install_hook(type_name, sig, pre_fn, post_fn)
@@ -847,6 +875,13 @@ re.on_draw_ui(function()
             if config.slot1_skill > 0 and meal_db.skill_descs[config.slot1_skill] then
                 imgui.text("  " .. meal_db.skill_descs[config.slot1_skill])
             end
+            if config.slot1_skill > 0 and not meal_db.any_cooking_cdata[config.slot1_skill] then
+                imgui.text_colored(
+                    T("  提示：该技能不属于自炊随机池（村落/大餐专属），实际做饭时将被严格校验拦截并回退原版随机。",
+                      "  Note: Feast-only skill (not in self-cooking tables); blocked by strict validation and falls back to vanilla."),
+                    0xFF44AAFF
+                )
+            end
 
             -- Slot 2 Combo
             local idx2 = find_combo_index(id_list, config.slot2_skill)
@@ -857,6 +892,13 @@ re.on_draw_ui(function()
             end
             if config.slot2_skill > 0 and meal_db.skill_descs[config.slot2_skill] then
                 imgui.text("  " .. meal_db.skill_descs[config.slot2_skill])
+            end
+            if config.slot2_skill > 0 and not meal_db.any_cooking_cdata[config.slot2_skill] then
+                imgui.text_colored(
+                    T("  提示：该技能不属于自炊随机池（村落/大餐专属），实际做饭时将被严格校验拦截并回退原版随机。",
+                      "  Note: Feast-only skill (not in self-cooking tables); blocked by strict validation and falls back to vanilla."),
+                    0xFF44AAFF
+                )
             end
 
             -- Duplicate warning
@@ -891,16 +933,14 @@ re.on_draw_ui(function()
             end
 
             imgui.separator()
-            local c_strict, v_strict = imgui.checkbox(
-                T("严格校验当前食材所属随机表（推荐，100%遵循单次食材原版合法池）",
-                  "Strict per-ingredient random table validation (Recommended)"),
-                config.strict_table_match
-            )
-            if c_strict then config.strict_table_match = v_strict; changed = true end
+            imgui.text(T(
+                "合法校验：始终强制按当前食材对应随机表校验（村落/大餐专属与跨表技能不会写入）",
+                "Legality Guard: Always strictly enforced per current ingredient table (feast/cross-table writes blocked)"
+            ))
 
             local c_all, v_all = imgui.checkbox(
-                T("在下拉列表中显示全部随机表技能（含村落大餐随机池）",
-                  "Show all MealSkillRandomTable skills (including village feast pools)"),
+                T("仅展示：在下拉列表中查看全部随机表技能（含村落大餐池，不可写入自炊）",
+                  "Display Only: Inspect all MealSkillRandomTable skills (feast skills still blocked on cook)"),
                 config.allow_all_random_tables_in_ui
             )
             if c_all then config.allow_all_random_tables_in_ui = v_all; changed = true end

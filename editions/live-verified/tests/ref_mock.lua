@@ -14,6 +14,7 @@ function M.new_env(opts)
     local hook_storage_stack = {}
     local ui_callbacks = {}
     local frame_callbacks = {}
+    local reset_callbacks = {}
     local configs = {}
     local logs = { info = {}, error = {} }
     local managed_by_ptr = {}
@@ -93,6 +94,8 @@ function M.new_env(opts)
         for _, idx in ipairs(sticky_off_set or {}) do sticky_off[idx] = true end
         local bs = make_obj({
             _bits = bits,
+            _fail_off = fail_off,
+            _sticky_off = sticky_off,
             _on_calls = 0,
             _off_calls = 0,
             _methods = {
@@ -104,10 +107,10 @@ function M.new_env(opts)
                 end,
                 ["off(System.Int32)"] = function(self, idx)
                     self._off_calls = self._off_calls + 1
-                    if fail_off[idx] then
+                    if self._fail_off[idx] then
                         error("simulated bitset off failure at " .. tostring(idx))
                     end
-                    if not sticky_off[idx] then
+                    if not self._sticky_off[idx] then
                         self._bits[idx] = false
                     end
                 end,
@@ -183,6 +186,7 @@ function M.new_env(opts)
     sandbox.re = {
         on_draw_ui = function(fn) ui_callbacks[#ui_callbacks + 1] = fn end,
         on_frame = function(fn) frame_callbacks[#frame_callbacks + 1] = fn end,
+        on_script_reset = function(fn) reset_callbacks[#reset_callbacks + 1] = fn end,
     }
     sandbox.thread = {
         get_hook_storage = function()
@@ -343,7 +347,21 @@ function M.new_env(opts)
         end
     end
 
+    function env.trigger_script_reset()
+        for _, fn in ipairs(reset_callbacks) do fn() end
+    end
+
+    function env.reset_scripts()
+        env.trigger_script_reset()
+        for k in pairs(hooks) do hooks[k] = nil end
+        ui_callbacks = {}
+        frame_callbacks = {}
+        reset_callbacks = {}
+        hook_storage_stack = {}
+    end
+
     function env.set_config(path, tbl) configs[path] = tbl end
+    function env.get_config(path) return configs[path] end
     function env.set_singleton(name, obj) singletons[name] = obj end
     function env.set_thread(tid) current_thread_ctx = tid end
     env.define_type = define_type

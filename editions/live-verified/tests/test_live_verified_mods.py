@@ -53,10 +53,13 @@ class LiveVerifiedLuaRegressions(unittest.TestCase):
         for expected in (
             "PASS hp_address_reuse_and_zero_weights",
             "PASS hp_roles_and_host_migration",
+            "PASS hp_reload_and_join_wait",
             "PASS layered_dlc_scope_and_zero_bitset_writes",
             "PASS layered_bitset_restore_failures",
             "PASS meal_nesting_and_sources",
+            "PASS meal_legality_and_presets",
             "PASS vfx_overwrite_params_reuse",
+            "PASS vfx_partial_write_fault_rollback",
             "PASS sfx_no_global_poison",
             "PASS font_fallback_all_six",
             "ALL LUA REGRESSION TESTS PASSED",

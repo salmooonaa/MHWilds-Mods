@@ -3,13 +3,14 @@
 -- Palico (Otomo) Layered Armor & Weapon, and Hunter Layered Weapons
 -- without crafting base equipment.
 -- Preserves native ownership / entitlement checks for all paid DLC and unknown entries.
--- Avoids mutating save ownership bitsets for Hunter Armor & Otomo; any temporary
--- weapon-list bit flip verifies original state and readback restoration with circuit-breaker.
+-- Avoids mutating save ownership bitsets for Hunter Armor & Otomo; Hunter Weapon
+-- list temporary bit flips maintain a zero-discard persistent recovery registry,
+-- verify readback restoration, retry on frame/reset/save, and block dirty saves on fault.
 -- Standalone REFramework Lua script (no external library dependencies).
 
 local MOD_ID = "mhws_unlock_all_layered"
 local CONFIG_PATH = MOD_ID .. ".json"
-local VERSION = "1.0.5"
+local VERSION = "1.0.6"
 
 --------------------------------------------------------------------------------
 -- Configuration
@@ -254,6 +255,15 @@ local function safe_to_managed(ptr)
     return (ok and obj ~= nil) and obj or nil
 end
 
+local function safe_address(obj)
+    if not obj then return nil end
+    local ok, addr = pcall(obj.get_address, obj)
+    if ok and type(addr) == "number" and addr ~= 0 then
+        return addr
+    end
+    return nil
+end
+
 local function is_retval_true(retval)
     if retval == nil then return false end
     local ok, v = pcall(sdk.to_int64, retval)
@@ -292,15 +302,27 @@ local function is_current_save_slot(arg_slot)
     return arg_slot == cur
 end
 
-local function get_current_equip_param()
-    local ok, eq = pcall(function()
+local function get_current_user_save_and_equip()
+    local cur_slot = get_current_save_slot()
+    if cur_slot == nil then return nil end
+    local ok, user_save, eq = pcall(function()
         local sdm = sdk.get_managed_singleton("app.SaveDataManager")
-        if not sdm then return nil end
-        local user_save = sdm:call("getCurrentUserSaveData()")
-        if not user_save then return nil end
-        return user_save:get_field("_Equip")
+        if not sdm then return nil, nil end
+        local us = sdm:call("getCurrentUserSaveData()")
+        if not us then return nil, nil end
+        local ep = us:get_field("_Equip")
+        return us, ep
     end)
-    return ok and eq or nil
+    if not ok or not user_save or not eq then return nil end
+    local user_addr = safe_address(user_save)
+    local eq_addr = safe_address(eq)
+    if not user_addr or not eq_addr then return nil end
+    return cur_slot, user_save, user_addr, eq, eq_addr
+end
+
+local function get_current_equip_param()
+    local _, _, _, eq = get_current_user_save_and_equip()
+    return eq
 end
 
 local function log_debug(msg)
@@ -310,12 +332,15 @@ local function log_debug(msg)
 end
 
 --------------------------------------------------------------------------------
--- Per-Thread Operation Scope Stacks (Safe Across Nested Hooks)
+-- Per-Thread Operation Scope Stacks (Strictly Separates Browse/Preview vs Confirm)
 --------------------------------------------------------------------------------
 local scope_depths = {
     hunter = {},
+    hunter_decide = {},
     otomo = {},
+    otomo_decide = {},
     weapon = {},
+    cancel = {},
 }
 
 local function push_scope(kind)
@@ -783,17 +808,101 @@ local function is_eligible_hunter_weapon(wp_type, outer_id)
 end
 
 --------------------------------------------------------------------------------
--- Armored Temporary Bitset Flip Helpers (Hunter Weapon List Only; P1-4 Safe)
+-- Armored Temporary Bitset Flip Helpers (Hunter Weapon List Only; P1-1 Safe)
 -- - Never flips unless original bit value is strictly confirmed == false
--- - Verifies every single bit restoration via readback isOn() == false
--- - On ANY failure: logs error, still restores remaining bits, and trips circuit-breaker
+-- - Registers every flipped bit in a persistent module-level recovery registry
+--   (pending_restore_bits) and NEVER discards a token until readback isOn() == false
+-- - Retries un-restored bits on re.on_frame, re.on_script_reset, and before any save
+-- - Blocks dirty saves from persisting if any temporary weapon bit cannot be cleared
+-- - Trips circuit-breaker immediately on ANY restore failure
 --------------------------------------------------------------------------------
 local bitset_faulted = false
 local bitset_fault_msg = nil
 local bitset_restore_failures = 0
+local bitset_recoveries = 0
+local save_blocks_on_dirty_bits = 0
+local active_weapon_flip_depth = 0
+local active_flipped_bits = {} -- [key] = token currently flipped ON inside an active hook call
+local failed_restore_bits = {} -- [key] = token whose restore failed; retained until readback confirms isOn == false
 
-local function temp_flip_single_bit_on(bitset, bit_idx, label)
-    if bitset_faulted then return nil end
+local function has_pending_restores()
+    return next(failed_restore_bits) ~= nil or next(active_flipped_bits) ~= nil
+end
+
+local function count_pending_restores()
+    local n = 0
+    local seen = {}
+    for k in pairs(failed_restore_bits) do
+        seen[k] = true
+        n = n + 1
+    end
+    for k in pairs(active_flipped_bits) do
+        if not seen[k] then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+local function make_bit_key(bitset, wp_type, bit_idx)
+    return string.format("%s:%s:%d", tostring(safe_address(bitset) or 0), tostring(wp_type or -1), bit_idx)
+end
+
+local function try_raw_bitset_clear(bitset, bit_idx)
+    if not bitset or type(bit_idx) ~= "number" or bit_idx < 0 then return false end
+    local ok = pcall(function()
+        local words = bitset:get_field("_Value")
+        if not words then return end
+        local sz = words:get_size()
+        local word_idx = bit_idx >> 5
+        if type(sz) ~= "number" or word_idx < 0 or word_idx >= sz then return end
+        local raw = unbox_int(words:get_element(word_idx))
+        if type(raw) ~= "number" then return end
+        local cleared = raw & (~(1 << (bit_idx & 31)) & 0xFFFFFFFF)
+        if cleared ~= raw then
+            if type(words.set_element) == "function" then
+                words:set_element(word_idx, cleared)
+            else
+                words[word_idx] = cleared
+            end
+        end
+    end)
+    return ok
+end
+
+local function resolve_candidate_bitsets(token)
+    local out = {}
+    local seen = {}
+    local function add_bs(bs)
+        if not bs then return end
+        local a = safe_address(bs) or bs
+        if not seen[a] then
+            seen[a] = true
+            out[#out + 1] = bs
+        end
+    end
+    add_bs(token.bitset)
+    local getter = token.wp_type ~= nil and WEAPON_FLAG_GETTERS[token.wp_type] or nil
+    if getter then
+        local function add_from_eq(eq)
+            if not eq then return end
+            local ok_fp, fp = pcall(function() return eq:call("get_OuterWeaponFlagParam()") end)
+            if ok_fp and fp then
+                local ok_b, bs = pcall(function() return fp:call(getter) end)
+                if ok_b and bs then add_bs(bs) end
+            end
+        end
+        add_from_eq(token.eq_param)
+        local cur_slot, _, _, cur_eq = get_current_user_save_and_equip()
+        if cur_eq and (token.save_slot == nil or cur_slot == token.save_slot) then
+            add_from_eq(cur_eq)
+        end
+    end
+    return out
+end
+
+local function temp_flip_single_bit_on(bitset, bit_idx, label, wp_type, eq_param, save_slot)
+    if bitset_faulted or next(failed_restore_bits) ~= nil then return nil end
     if not bitset or type(bit_idx) ~= "number" or bit_idx < 0 then return nil end
     local ok_max, max_el = pcall(function() return bitset:call("getMaxElement()") end)
     if not ok_max or type(max_el) ~= "number" or bit_idx >= max_el then
@@ -804,69 +913,162 @@ local function temp_flip_single_bit_on(bitset, bit_idx, label)
     if not ok_on or was_on ~= false then
         return nil
     end
+
+    local key = make_bit_key(bitset, wp_type, bit_idx)
+    local token = {
+        key = key,
+        bitset = bitset,
+        bitset_addr = safe_address(bitset),
+        eq_param = eq_param,
+        save_slot = save_slot,
+        wp_type = wp_type,
+        idx = bit_idx,
+        label = label or "bitset",
+        orig_on = false,
+        fail_count = 0,
+        last_error = nil,
+    }
+    -- Record in active_flipped_bits BEFORE mutating so mid-call throws never lose track
+    active_flipped_bits[key] = token
+
     local ok_set, err_set = pcall(function() bitset:call("on(System.Int32)", bit_idx) end)
     if not ok_set then
-        log.error(string.format("[%s] Bitset on(%d) failed (%s): %s", MOD_ID, bit_idx, tostring(label), tostring(err_set)))
-        return nil
-    end
-    return { bitset = bitset, idx = bit_idx, label = label or "bitset" }
-end
-
-local function restore_single_bit(token)
-    if not token then return true end
-    local ok_off, err_off = pcall(function() token.bitset:call("off(System.Int32)", token.idx) end)
-    local ok_chk, still_on = pcall(function() return token.bitset:call("isOn(System.Int32)", token.idx) end)
-    if not ok_off or not ok_chk or still_on ~= false then
+        local ok_chk, still_on = pcall(function() return bitset:call("isOn(System.Int32)", bit_idx) end)
+        if ok_chk and still_on == false then
+            active_flipped_bits[key] = nil
+            log.error(string.format("[%s] Bitset on(%d) failed cleanly (%s): %s", MOD_ID, bit_idx, tostring(label), tostring(err_set)))
+            return nil
+        end
+        active_flipped_bits[key] = nil
+        failed_restore_bits[key] = token
         bitset_faulted = true
         bitset_restore_failures = bitset_restore_failures + 1
-        bitset_fault_msg = string.format(
-            "Bit restore failed (%s idx=%d): ok_off=%s err=%s ok_chk=%s still_on=%s",
-            tostring(token.label), token.idx, tostring(ok_off), tostring(err_off), tostring(ok_chk), tostring(still_on)
-        )
-        log.error("[" .. MOD_ID .. "] CRITICAL: " .. bitset_fault_msg .. " — further temporary bit flips halted!")
-        return false
+        token.fail_count = token.fail_count + 1
+        token.last_error = "on_failed_state_uncertain: " .. tostring(err_set)
+        bitset_fault_msg = string.format("Bit on(%d) error with uncertain state (%s): %s", bit_idx, tostring(label), tostring(err_set))
+        log.error("[" .. MOD_ID .. "] CRITICAL: " .. bitset_fault_msg .. " — retained in recovery queue!")
+        return token
     end
-    return true
+    return token
 end
 
-local function restore_flipped_bits(flipped)
+local function restore_single_bit(token, reason)
+    if not token then return true end
+    local candidates = resolve_candidate_bitsets(token)
+    local all_verified_off = (#candidates > 0)
+    local last_err = nil
+
+    for _, bs in ipairs(candidates) do
+        local ok_off, err_off = pcall(function() bs:call("off(System.Int32)", token.idx) end)
+        local ok_chk, still_on = pcall(function() return bs:call("isOn(System.Int32)", token.idx) end)
+        if not (ok_off and ok_chk and still_on == false) then
+            -- Secondary recovery attempt via raw ace.Bitset._Value word if available
+            try_raw_bitset_clear(bs, token.idx)
+            local ok_chk2, still_on2 = pcall(function() return bs:call("isOn(System.Int32)", token.idx) end)
+            if ok_chk2 and still_on2 == false then
+                ok_off = true
+                ok_chk = true
+                still_on = false
+            else
+                all_verified_off = false
+                last_err = string.format(
+                    "ok_off=%s err=%s ok_chk=%s still_on=%s",
+                    tostring(ok_off), tostring(err_off), tostring(ok_chk), tostring(still_on)
+                )
+            end
+        end
+    end
+
+    if all_verified_off then
+        active_flipped_bits[token.key] = nil
+        failed_restore_bits[token.key] = nil
+        if (token.fail_count or 0) > 0 then
+            bitset_recoveries = bitset_recoveries + 1
+            log.info(string.format(
+                "[%s] Recovered previously faulted bit (%s idx=%d) during %s; pending=%d",
+                MOD_ID, tostring(token.label), token.idx, tostring(reason or "restore"), count_pending_restores()
+            ))
+        end
+        return true
+    end
+
+    -- NEVER discard token on failure: retain in failed_restore_bits until readback confirms false!
+    token.fail_count = (token.fail_count or 0) + 1
+    token.last_error = last_err or "unknown_restore_failure"
+    active_flipped_bits[token.key] = nil
+    failed_restore_bits[token.key] = token
+    bitset_faulted = true
+    bitset_restore_failures = bitset_restore_failures + 1
+    bitset_fault_msg = string.format(
+        "Bit restore failed (%s idx=%d, %s): %s [retained in recovery queue, pending=%d]",
+        tostring(token.label), token.idx, tostring(reason or "post"), token.last_error, count_pending_restores()
+    )
+    log.error("[" .. MOD_ID .. "] CRITICAL: " .. bitset_fault_msg .. " — further temporary bit flips halted!")
+    return false
+end
+
+local function restore_flipped_bits(flipped, reason)
     if not flipped then return true end
     local all_ok = true
     local failed_n = 0
     for i = #flipped, 1, -1 do
-        local ok = restore_single_bit(flipped[i])
+        local ok = restore_single_bit(flipped[i], reason)
         if not ok then
             all_ok = false
             failed_n = failed_n + 1
         end
     end
     if failed_n > 0 then
-        log.error(string.format("[%s] CRITICAL: Batch bitset restore had %d/%d failure(s); circuit-breaker tripped.", MOD_ID, failed_n, #flipped))
+        log.error(string.format(
+            "[%s] CRITICAL: Batch bitset restore had %d/%d failure(s); %d token(s) retained for recovery; circuit-breaker tripped.",
+            MOD_ID, failed_n, #flipped, count_pending_restores()
+        ))
     end
     return all_ok
 end
 
+local function flush_pending_restores(reason)
+    if not has_pending_restores() then return 0 end
+    local snapshot = {}
+    local seen = {}
+    for k, tok in pairs(failed_restore_bits) do
+        seen[k] = true
+        snapshot[#snapshot + 1] = tok
+    end
+    for k, tok in pairs(active_flipped_bits) do
+        if not seen[k] then
+            snapshot[#snapshot + 1] = tok
+        end
+    end
+    for i = #snapshot, 1, -1 do
+        restore_single_bit(snapshot[i], reason)
+    end
+    return count_pending_restores()
+end
+
 -- Temporarily enable verified non-DLC regular outer weapon bits (only when DLC service is ready & not faulted)
-local function temp_enable_outer_weapon_bits()
-    if bitset_faulted then return nil end
+local function temp_enable_outer_weapon_bits(out_tokens)
+    if bitset_faulted or next(failed_restore_bits) ~= nil then return nil end
     if not build_whitelists() or not wl.hunter_weapon_ready then return nil end
     if not get_dlc_module_if_ready(E.DLC_OUTER_WEAPON) then return nil end
 
-    local eq = get_current_equip_param()
+    local cur_slot, _, _, eq = get_current_user_save_and_equip()
     if not eq then return nil end
     local ok_fp, flag_param = pcall(function() return eq:call("get_OuterWeaponFlagParam()") end)
     if not ok_fp or not flag_param then return nil end
 
-    local flipped = {}
+    local flipped = out_tokens or {}
     for wp_type = 0, 13 do
+        if bitset_faulted then break end
         local getter = WEAPON_FLAG_GETTERS[wp_type]
         local ids = wl.hunter_weapon_by_type[wp_type]
         if getter and ids and #ids > 0 then
             local ok_b, bs = pcall(function() return flag_param:call(getter) end)
             if ok_b and bs then
                 for _, oid in ipairs(ids) do
+                    if bitset_faulted then break end
                     if is_eligible_hunter_weapon(wp_type, oid) then
-                        local tok = temp_flip_single_bit_on(bs, oid, "OuterWeapon_" .. tostring(wp_type))
+                        local tok = temp_flip_single_bit_on(bs, oid, "OuterWeapon_" .. tostring(wp_type), wp_type, eq, cur_slot)
                         if tok then
                             flipped[#flipped + 1] = tok
                         end
@@ -953,9 +1155,42 @@ local function install_scope_hook(scope_kind, type_name, sig, cond_fn)
     )
 end
 
+local function install_confirm_scope_hook(base_scope, decide_scope, type_name, sig)
+    install_hook(
+        type_name,
+        sig,
+        function()
+            local st = thread.get_hook_storage()
+            if st then
+                st["sc_" .. base_scope] = false
+                st["sc_" .. decide_scope] = false
+            end
+            push_scope(base_scope)
+            push_scope(decide_scope)
+            if st then
+                st["sc_" .. base_scope] = true
+                st["sc_" .. decide_scope] = true
+            end
+        end,
+        function(retval)
+            local st = thread.get_hook_storage()
+            if st and st["sc_" .. decide_scope] then
+                st["sc_" .. decide_scope] = false
+                pop_scope(decide_scope)
+            end
+            if st and st["sc_" .. base_scope] then
+                st["sc_" .. base_scope] = false
+                pop_scope(base_scope)
+            end
+            return retval
+        end
+    )
+end
+
 -- ============================================================================
 -- 1. Hunter Layered Armor (ZERO _OuterArmorFlags bitset mutations!)
 -- ============================================================================
+-- Browse / List / Preview / Load scopes (read-only unlock; NEVER enables direct equip writes)
 install_scope_hook("hunter", "app.GUI080200HunterOverview", "setupDisplayCore()")
 install_scope_hook("hunter", "app.GUI080200HunterOverview", "updateValuesCore()")
 install_scope_hook("hunter", "app.GUI080200HunterOuterEquipList", "setupArmorSeriesCore()")
@@ -963,7 +1198,15 @@ install_scope_hook("hunter", "app.GUI080200HunterOuterEquipList", "isVisibleItem
 install_scope_hook("hunter", "app.GUI080200HunterOuterEquipList", "iconAddSetting(app.cGUIArmorSeriesListParts.ListDispInfo, via.gui.SelectItem, via.gui.Panel, via.gui.Panel, via.gui.Panel, via.gui.Panel, via.gui.Panel)")
 install_scope_hook("hunter", "app.GUI080200HunterOuterEquipList", "getFirstHitEquip()")
 install_scope_hook("hunter", "app.GUI080200HunterOuterEquipList", "updatePreview()")
-install_scope_hook("hunter", "app.GUI080200HunterOuterEquipList", "decide(System.Int32)")
+
+-- Explicit user-confirm scopes (ONLY these allow direct fallback equip writes)
+install_confirm_scope_hook("hunter", "hunter_decide", "app.GUI080200HunterOuterEquipList", "decide(System.Int32)")
+install_confirm_scope_hook("hunter", "hunter_decide", "app.GUI080200HunterOuterEquipList", "callbackDecide(via.gui.Control, via.gui.SelectItem, System.UInt32)")
+
+-- Cancel scopes (explicitly block any fallback equip writes during cancel/revert)
+install_scope_hook("cancel", "app.GUI080200HunterOuterEquipList", "callbackCancel(via.gui.Control, via.gui.SelectItem, System.UInt32)")
+install_scope_hook("cancel", "app.GUI080200HunterOverview", "callbackCancel(via.gui.Control, via.gui.SelectItem, System.UInt32)")
+install_scope_hook("cancel", "app.GUI080200HunterOverview", "cancel()")
 
 -- Let native checkUnowned run! Only push hunter scope for current user when prevent_unowned_strip is on
 -- so unowned paid DLC or invalid entries still get natively stripped while regular items stay worn.
@@ -1041,8 +1284,8 @@ install_hook(
 )
 
 -- Zero-bitset-mutation equip fallback on EquipUtil.setCurrentOuterArmor:
--- Lets native execute first; if blocked solely by missing ownership bit, writes ONLY the active
--- cOuterArmorParam slot via cOuterArmorParam.set(SERIES, GENDER) without touching _OuterArmorFlags.
+-- Strictly gated to user-confirm scope (hunter_decide) and re-verifies save slot + object
+-- identity between PRE and POST so preview, cancel, load, or character switch never write.
 install_hook(
     "app.EquipUtil",
     "setCurrentOuterArmor(app.ArmorDef.ARMOR_PARTS, app.ArmorDef.SERIES, app.CharacterDef.GENDER)",
@@ -1050,7 +1293,7 @@ install_hook(
         local st = thread.get_hook_storage()
         st["ha_wear"] = nil
         if not (config.enabled and config.unlock_hunter_armor) then return end
-        if not in_scope("hunter") then return end
+        if not in_scope("hunter_decide") or in_scope("cancel") then return end
         if not build_whitelists() then return end
 
         local parts  = to_int32(args[2])
@@ -1058,12 +1301,20 @@ install_hook(
         local gender = to_int32(args[4])
         if not is_eligible_hunter_armor(series, parts, gender) then return end
 
-        local eq = get_current_equip_param()
-        local cur_set = eq and eq:call("get_OuterArmorCurrent()") or nil
+        local cur_slot, _, user_addr, eq, eq_addr = get_current_user_save_and_equip()
+        if cur_slot == nil then return end
+        local cur_set = eq:call("get_OuterArmorCurrent()")
+        local cur_set_addr = safe_address(cur_set)
         local part_obj = cur_set and cur_set:call("getPart(app.ArmorDef.ARMOR_PARTS)", parts) or nil
-        if not part_obj then return end
+        local part_addr = safe_address(part_obj)
+        if not cur_set_addr or not part_obj or not part_addr then return end
 
         st["ha_wear"] = {
+            save_slot = cur_slot,
+            user_addr = user_addr,
+            eq_addr = eq_addr,
+            cur_set_addr = cur_set_addr,
+            part_addr = part_addr,
             parts = parts,
             series = series,
             gender = gender,
@@ -1076,13 +1327,19 @@ install_hook(
         local req = st["ha_wear"]
         st["ha_wear"] = nil
         if not req or not (config.enabled and config.unlock_hunter_armor) then return retval end
+        if not in_scope("hunter_decide") or in_scope("cancel") then return retval end
         if not is_eligible_hunter_armor(req.series, req.parts, req.gender) then return retval end
 
         pcall(function()
-            local eq = get_current_equip_param()
-            local cur_set = eq and eq:call("get_OuterArmorCurrent()") or nil
-            local part_obj = cur_set and cur_set:call("getPart(app.ArmorDef.ARMOR_PARTS)", req.parts) or nil
-            if not part_obj then return end
+            local cur_slot, _, user_addr, eq, eq_addr = get_current_user_save_and_equip()
+            if cur_slot ~= req.save_slot or user_addr ~= req.user_addr or eq_addr ~= req.eq_addr then
+                return
+            end
+            local cur_set = eq:call("get_OuterArmorCurrent()")
+            if safe_address(cur_set) ~= req.cur_set_addr then return end
+            local part_obj = cur_set:call("getPart(app.ArmorDef.ARMOR_PARTS)", req.parts)
+            if not part_obj or safe_address(part_obj) ~= req.part_addr then return end
+
             local after_s = unbox_int(part_obj:get_field("Series"))
             local after_g = unbox_int(part_obj:get_field("Gender"))
             if after_s == req.before_series and after_g == req.before_gender
@@ -1124,11 +1381,22 @@ install_hook(
 -- ============================================================================
 -- 2. Palico (Otomo) Layered Armor & Weapon (ZERO _OtOuter*Flags bitset mutations!)
 -- ============================================================================
+-- Browse / List / Preview / Load scopes (read-only unlock; NEVER enables direct equip writes)
 install_scope_hook("otomo", "app.GUI080200OtomoOverview", "setupDisplayCore()")
 install_scope_hook("otomo", "app.GUI080200OtomoOuterEquipList", "setupRowInfoCore()")
 install_scope_hook("otomo", "app.GUI080200OtomoOuterEquipList", "updateItemIcon(via.gui.SelectItem, via.gui.Panel, via.gui.Panel, app.OtEquipDef.EQUIP_DATA_ID, app.OtEquipDef.EQUIP_TYPE)")
 install_scope_hook("otomo", "app.GUI080200OtomoOuterEquipList", "updatePreview()")
 install_scope_hook("otomo", "app.GUI080200OtomoOuterEquipList", "getCursorStartingRowIndex(app.OtEquipDef.EQUIP_TYPE)")
+
+-- Explicit user-confirm scopes (ONLY these allow direct Otomo fallback equip writes)
+install_confirm_scope_hook("otomo", "otomo_decide", "app.GUI080200OtomoOuterEquipList", "decide(System.Int32)")
+install_confirm_scope_hook("otomo", "otomo_decide", "app.GUI080200OtomoOuterEquipList", "callbackDecide(via.gui.Control, via.gui.SelectItem, System.UInt32)")
+install_confirm_scope_hook("otomo", "otomo_decide", "app.GUI080200OtomoOverview", "<callbackDecide>b__11_0(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)")
+
+-- Cancel scopes (explicitly block any fallback equip writes during cancel/revert)
+install_scope_hook("cancel", "app.GUI080200OtomoOuterEquipList", "callbackCancelCore(via.gui.Control, via.gui.SelectItem, System.UInt32)")
+install_scope_hook("cancel", "app.GUI080200OtomoOverview", "callbackCancel(via.gui.Control, via.gui.SelectItem, System.UInt32)")
+install_scope_hook("cancel", "app.GUI080200OtomoOverview", "cancel()")
 
 install_scope_hook(
     "otomo",
@@ -1231,6 +1499,7 @@ install_hook(
 )
 
 -- Zero-bitset-mutation equip fallback for Otomo Layered Armor (uses cOtOuterArmorSet.setPart)
+-- Strictly gated to user-confirm scope (otomo_decide) with PRE/POST save-slot & object identity checks.
 install_hook(
     "app.EquipUtil_Otomo",
     "setCurrentOuterArmor(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)",
@@ -1238,29 +1507,44 @@ install_hook(
         local st = thread.get_hook_storage()
         st["ot_wear"] = nil
         if not (config.enabled and config.unlock_otomo_outer) then return end
+        if not in_scope("otomo_decide") or in_scope("cancel") then return end
         if not build_whitelists() then return end
 
         local eq_type = to_int32(args[2])
         local data_id = to_int32(args[3])
         if not is_eligible_otomo_armor(eq_type, data_id) then return end
 
-        local eq = get_current_equip_param()
-        local ot_set = eq and eq:call("get_OtOuterArmorCurrent()") or nil
-        if not ot_set then return end
+        local cur_slot, _, user_addr, eq, eq_addr = get_current_user_save_and_equip()
+        if cur_slot == nil then return end
+        local ot_set = eq:call("get_OtOuterArmorCurrent()")
+        local ot_set_addr = safe_address(ot_set)
+        if not ot_set or not ot_set_addr then return end
         local before_id = unbox_int(ot_set:call("getPart(app.OtEquipDef.EQUIP_TYPE)", eq_type))
-        st["ot_wear"] = { eq_type = eq_type, data_id = data_id, before_id = before_id }
+        st["ot_wear"] = {
+            save_slot = cur_slot,
+            user_addr = user_addr,
+            eq_addr = eq_addr,
+            ot_set_addr = ot_set_addr,
+            eq_type = eq_type,
+            data_id = data_id,
+            before_id = before_id,
+        }
     end,
     function(retval)
         local st = thread.get_hook_storage()
         local req = st["ot_wear"]
         st["ot_wear"] = nil
         if not req or not (config.enabled and config.unlock_otomo_outer) then return retval end
+        if not in_scope("otomo_decide") or in_scope("cancel") then return retval end
         if not is_eligible_otomo_armor(req.eq_type, req.data_id) then return retval end
 
         pcall(function()
-            local eq = get_current_equip_param()
-            local ot_set = eq and eq:call("get_OtOuterArmorCurrent()") or nil
-            if not ot_set then return end
+            local cur_slot, _, user_addr, eq, eq_addr = get_current_user_save_and_equip()
+            if cur_slot ~= req.save_slot or user_addr ~= req.user_addr or eq_addr ~= req.eq_addr then
+                return
+            end
+            local ot_set = eq:call("get_OtOuterArmorCurrent()")
+            if not ot_set or safe_address(ot_set) ~= req.ot_set_addr then return end
             local after_id = unbox_int(ot_set:call("getPart(app.OtEquipDef.EQUIP_TYPE)", req.eq_type))
             if after_id == req.before_id and after_id ~= req.data_id then
                 ot_set:call("setPart(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)", req.eq_type, req.data_id)
@@ -1273,6 +1557,7 @@ install_hook(
 )
 
 -- Zero-bitset-mutation equip fallback for Otomo Layered Weapon (sets OtOuterWeaponCurrent directly)
+-- Strictly gated to user-confirm scope (otomo_decide) with PRE/POST save-slot & object identity checks.
 install_hook(
     "app.EquipUtil_Otomo",
     "setCurrentOuterWeapon(app.OtEquipDef.EQUIP_DATA_ID)",
@@ -1280,26 +1565,36 @@ install_hook(
         local st = thread.get_hook_storage()
         st["ot_wp_wear"] = nil
         if not (config.enabled and config.unlock_otomo_outer) then return end
+        if not in_scope("otomo_decide") or in_scope("cancel") then return end
         if not build_whitelists() then return end
 
         local data_id = to_int32(args[2])
         if not is_eligible_otomo_weapon(data_id) then return end
 
-        local eq = get_current_equip_param()
-        if not eq then return end
+        local cur_slot, _, user_addr, eq, eq_addr = get_current_user_save_and_equip()
+        if cur_slot == nil then return end
         local before_id = unbox_int(eq:get_field("OtOuterWeaponCurrent"))
-        st["ot_wp_wear"] = { data_id = data_id, before_id = before_id }
+        st["ot_wp_wear"] = {
+            save_slot = cur_slot,
+            user_addr = user_addr,
+            eq_addr = eq_addr,
+            data_id = data_id,
+            before_id = before_id,
+        }
     end,
     function(retval)
         local st = thread.get_hook_storage()
         local req = st["ot_wp_wear"]
         st["ot_wp_wear"] = nil
         if not req or not (config.enabled and config.unlock_otomo_outer) then return retval end
+        if not in_scope("otomo_decide") or in_scope("cancel") then return retval end
         if not is_eligible_otomo_weapon(req.data_id) then return retval end
 
         pcall(function()
-            local eq = get_current_equip_param()
-            if not eq then return end
+            local cur_slot, _, user_addr, eq, eq_addr = get_current_user_save_and_equip()
+            if cur_slot ~= req.save_slot or user_addr ~= req.user_addr or eq_addr ~= req.eq_addr then
+                return
+            end
             local after_id = unbox_int(eq:get_field("OtOuterWeaponCurrent"))
             if after_id == req.before_id and after_id ~= req.data_id then
                 eq:set_field("OtOuterWeaponCurrent", req.data_id)
@@ -1464,7 +1759,7 @@ install_hook(
 )
 
 -- Armored temporary bitset flip around OuterWeaponEquipBoxInfo.setupEquipList
--- & GUI080200EquipBoxController.decide (verified non-DLC regular IDs only; readback + circuit-breaker)
+-- & GUI080200EquipBoxController.decide (verified non-DLC regular IDs only; persistent recovery + save guard)
 install_hook(
     "app.OuterWeaponEquipBoxInfo",
     "setupEquipList()",
@@ -1472,20 +1767,28 @@ install_hook(
         local st = thread.get_hook_storage()
         st["hw_box_flipped"] = nil
         st["hw_box_scoped"] = false
+        st["hw_box_depth"] = false
         if not (config.enabled and config.unlock_hunter_weapon) then return end
         push_scope("weapon")
         st["hw_box_scoped"] = true
-        local flipped = temp_enable_outer_weapon_bits()
+        active_weapon_flip_depth = active_weapon_flip_depth + 1
+        st["hw_box_depth"] = true
+        local call_tokens = {}
+        st["hw_box_flipped"] = call_tokens
+        local flipped = temp_enable_outer_weapon_bits(call_tokens)
         if flipped and #flipped > 0 then
-            st["hw_box_flipped"] = flipped
             hit_counts.hunter_weapon_box = hit_counts.hunter_weapon_box + 1
             log_debug(string.format("[OuterWeapon setupEquipList] temporarily enabled %d verified non-DLC bits", #flipped))
         end
     end,
     function(retval)
         local st = thread.get_hook_storage()
-        restore_flipped_bits(st["hw_box_flipped"])
+        restore_flipped_bits(st["hw_box_flipped"], "setupEquipList_post")
         st["hw_box_flipped"] = nil
+        if st["hw_box_depth"] then
+            st["hw_box_depth"] = false
+            active_weapon_flip_depth = math.max(0, active_weapon_flip_depth - 1)
+        end
         if st["hw_box_scoped"] then
             st["hw_box_scoped"] = false
             pop_scope("weapon")
@@ -1501,19 +1804,27 @@ install_hook(
         local st = thread.get_hook_storage()
         st["hw_dec_flipped"] = nil
         st["hw_dec_scoped"] = false
+        st["hw_dec_depth"] = false
         if not (config.enabled and config.unlock_hunter_weapon) then return end
         push_scope("weapon")
         st["hw_dec_scoped"] = true
-        local flipped = temp_enable_outer_weapon_bits()
+        active_weapon_flip_depth = active_weapon_flip_depth + 1
+        st["hw_dec_depth"] = true
+        local call_tokens = {}
+        st["hw_dec_flipped"] = call_tokens
+        local flipped = temp_enable_outer_weapon_bits(call_tokens)
         if flipped and #flipped > 0 then
-            st["hw_dec_flipped"] = flipped
             log_debug(string.format("[OuterWeapon decide] temporarily enabled %d verified non-DLC bits", #flipped))
         end
     end,
     function(retval)
         local st = thread.get_hook_storage()
-        restore_flipped_bits(st["hw_dec_flipped"])
+        restore_flipped_bits(st["hw_dec_flipped"], "decide_post")
         st["hw_dec_flipped"] = nil
+        if st["hw_dec_depth"] then
+            st["hw_dec_depth"] = false
+            active_weapon_flip_depth = math.max(0, active_weapon_flip_depth - 1)
+        end
         if st["hw_dec_scoped"] then
             st["hw_dec_scoped"] = false
             pop_scope("weapon")
@@ -1521,6 +1832,61 @@ install_hook(
         return retval
     end
 )
+
+-- ============================================================================
+-- 4. Save-Time, Frame-Retry & Script-Reset Recovery Guards (P1-1 Defense-in-Depth)
+-- ============================================================================
+local function make_before_save_hook(tag)
+    return function()
+        if not has_pending_restores() then return end
+        local remaining = flush_pending_restores(tag)
+        if remaining > 0 then
+            log.error(string.format(
+                "[%s] CRITICAL (%s): %d temporary weapon bit(s) STILL unrestored before save serialization!",
+                MOD_ID, tag, remaining
+            ))
+        end
+    end
+end
+
+install_hook("app.savedata.cEquipParam", "setupBeforeSave()", make_before_save_hook("cEquipParam.setupBeforeSave"), nil)
+install_hook("app.savedata.cEquipParam", "setupBeforeSaveAutoGen()", make_before_save_hook("cEquipParam.setupBeforeSaveAutoGen"), nil)
+install_hook("app.savedata.cOuterWeaponFlagParam", "setupBeforeSave()", make_before_save_hook("cOuterWeaponFlagParam.setupBeforeSave"), nil)
+
+local function make_save_request_guard(tag)
+    return function()
+        if not has_pending_restores() then return end
+        local remaining = flush_pending_restores(tag)
+        if remaining > 0 then
+            save_blocks_on_dirty_bits = save_blocks_on_dirty_bits + 1
+            log.error(string.format(
+                "[%s] CRITICAL (%s): Blocked save request because %d temporary weapon bit(s) could not be restored!",
+                MOD_ID, tag, remaining
+            ))
+            return sdk.PreHookResult.SKIP_ORIGINAL
+        end
+    end
+end
+
+install_hook("app.SaveDataManager", "requestSaveDataManualSave(app.SaveDataManager.SaveDataRequestAppCallback)", make_save_request_guard("manual_save"), nil)
+install_hook("app.SaveDataManager", "requestSaveDataAutoSave(app.SaveDataManager.SaveDataRequestAppCallback)", make_save_request_guard("auto_save"), nil)
+install_hook("app.SaveDataManager", "requestSaveDataAutoSave_Festa(app.SaveDataManager.SaveDataRequestAppCallback)", make_save_request_guard("festa_auto_save"), nil)
+
+if re and type(re.on_frame) == "function" then
+    re.on_frame(function()
+        if active_weapon_flip_depth == 0 and has_pending_restores() then
+            flush_pending_restores("on_frame")
+        end
+    end)
+end
+
+if re and type(re.on_script_reset) == "function" then
+    re.on_script_reset(function()
+        if has_pending_restores() then
+            flush_pending_restores("script_reset")
+        end
+    end)
+end
 
 --------------------------------------------------------------------------------
 -- ImGui UI
@@ -1551,14 +1917,22 @@ re.on_draw_ui(function()
     if imgui.tree_node(title) then
         local changed = false
 
-        if bitset_faulted then
+        local pending_n = count_pending_restores()
+        if bitset_faulted or pending_n > 0 then
             imgui.text_colored(
-                T("警告：临时武器位还原校验失败，已自动熔断并停止后续武器位翻转！详见 reframework.log。",
-                  "WARNING: Temporary weapon bitset restore verification failed — circuit-breaker tripped! See reframework.log."),
+                T(string.format("警告：临时武器位还原异常，已熔断停止后续翻转！待恢复=%d | 已恢复=%d | 已拦截脏保存=%d",
+                                pending_n, bitset_recoveries, save_blocks_on_dirty_bits),
+                  string.format("WARNING: Temporary weapon bitset restore fault — circuit-breaker tripped! Pending=%d | Recovered=%d | BlockedSaves=%d",
+                                pending_n, bitset_recoveries, save_blocks_on_dirty_bits)),
                 0xFF4444FF
             )
             if bitset_fault_msg then
                 imgui.text("  " .. bitset_fault_msg)
+            end
+            if pending_n > 0 then
+                if imgui.button(T("立即重试还原残留位集##retry_bits", "Retry Restore Pending Bits Now##retry_bits")) then
+                    flush_pending_restores("manual_ui_retry")
+                end
             end
         end
 
@@ -1630,12 +2004,12 @@ re.on_draw_ui(function()
         end
 
         imgui.text(string.format(
-            T("本次运行生效：猎人防具 %d（穿戴 %d）| 随从 %d（穿戴 %d）| 猎人武器 %d（列表 %d）| 位还原异常 %d",
-              "Session Hits: HunterArmor=%d (equip=%d) | Palico=%d (equip=%d) | Weapon=%d (box=%d) | RestoreFaults=%d"),
+            T("本次运行生效：猎人防具 %d（确认穿戴 %d）| 随从 %d（确认穿戴 %d）| 猎人武器 %d（列表 %d）| 位还原异常 %d（待恢复 %d）",
+              "Session Hits: HunterArmor=%d (confirm=%d) | Palico=%d (confirm=%d) | Weapon=%d (box=%d) | RestoreFaults=%d (Pending=%d)"),
             hit_counts.hunter_armor + hit_counts.hunter_armor_flag, hit_counts.hunter_armor_equip,
             hit_counts.otomo_armor + hit_counts.otomo_weapon + hit_counts.otomo_armor_flag, hit_counts.otomo_equip,
             hit_counts.hunter_weapon + hit_counts.hunter_weapon_open + hit_counts.hunter_artian_open, hit_counts.hunter_weapon_box,
-            bitset_restore_failures
+            bitset_restore_failures, count_pending_restores()
         ))
 
         imgui.text(T(

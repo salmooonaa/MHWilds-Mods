@@ -72,10 +72,11 @@ local function make_hp_env(session_cfg)
     local s = session_cfg or {
         present = true, online = false, multi = false, state = 0, me = -1, host = -1,
         qhost = false, shost = false, is_local = false, local_host = false, join_wait = false,
-        switching = false, leave = 0, ending = false,
+        recv_join_sync = false, switching = false, leave = 0, ending = false,
     }
     local sess_param = env.make_obj({ _fields = { _SessionState = s.state, _SelfMemberIndex = s.me, _HostMemberIndex = s.host } })
-    local q_sess = env.make_obj({ _fields = { _SessionType = 2, _LeaveState = s.leave, _CallEndQuest = s.ending, SessionParam = sess_param } })
+    local join_list = env.make_obj({ _fields = { _IsRecvJoinSyncPacket = s.recv_join_sync or false } })
+    local q_sess = env.make_obj({ _fields = { _SessionType = 2, _LeaveState = s.leave, _CallEndQuest = s.ending, SessionParam = sess_param, QuestJoinMemberList = join_list } })
     local l_sess = env.make_obj({ _fields = { IsQuestJoinWait = s.join_wait, IsQuestHost = s.local_host } })
     local service = env.make_obj({
         _fields = { _QuestSession = q_sess, _LocalSession = l_sess },
@@ -102,6 +103,7 @@ local function make_hp_env(session_cfg)
         sess_param._fields._SessionState = s.state
         sess_param._fields._SelfMemberIndex = s.me
         sess_param._fields._HostMemberIndex = s.host
+        join_list._fields._IsRecvJoinSyncPacket = s.recv_join_sync or false
         q_sess._fields._LeaveState = s.leave
         q_sess._fields._CallEndQuest = s.ending
         l_sess._fields.IsQuestJoinWait = s.join_wait
@@ -188,18 +190,21 @@ local function test_hp_roles_and_host_migration()
         assert_eq(t, 1, "Missing NetworkManager must skip write (P1-2)")
     end
 
-    -- Case B: Initial Quest Host -> locks normally
+    -- Case B: Confirmed Initial Quest Host (starts in clean offline basecamp, then posts quest)
     do
-        local _, s, sync, spawn = make_hp_env({
-            present = true, online = true, multi = true, state = 2, me = 0, host = 0,
-            qhost = true, shost = true, is_local = false, local_host = false, join_wait = false,
+        local env, s, sync, spawn = make_hp_env({
+            present = true, online = false, multi = false, state = 0, me = -1, host = -1,
+            qhost = false, shost = false, is_local = false, local_host = false, join_wait = false,
             switching = false, leave = 0, ending = false,
         })
+        env.step_frame(1)
+        -- Player posts online quest as Initial Quest Host (slot 0)
+        s.online, s.multi, s.state, s.me, s.host, s.qhost, s.shost = true, true, 2, 0, 0, true, true
+        sync()
         local t = spawn({ uid = 10, range = 1, orig_tier = 1, is_master = true })
-        assert_eq(t, -1, "Initial Quest Host must lock to -1")
+        assert_eq(t, -1, "Verified Initial Quest Host must lock to -1")
 
-        -- Now test Guest -> Host Migration in next quest
-        -- Return to solo/offline first to reset quest latch
+        -- Return to solo/offline after quest -> locks normally
         s.online, s.multi, s.state, s.me, s.host, s.qhost, s.shost = false, false, 0, -1, -1, false, false
         sync()
         local t_solo = spawn({ uid = 11, range = 1, orig_tier = 1, is_master = true })
@@ -209,11 +214,14 @@ local function test_hp_roles_and_host_migration()
     -- Case C: Join as Guest, then original Host disconnects and local player inherits Host mid-hunt
     do
         local env, s, sync, spawn, em_mgr = make_hp_env({
-            present = true, online = true, multi = true, state = 2, me = 1, host = 0,
+            present = true, online = false, multi = false, state = 0, me = -1, host = -1,
             qhost = false, shost = false, is_local = false, local_host = false, join_wait = false,
             switching = false, leave = 0, ending = false,
         })
-        -- Tick frame while guest (latches started_as_client = true)
+        env.step_frame(1)
+        -- Join online quest as Guest (me=1, host=0)
+        s.online, s.multi, s.state, s.me, s.host, s.qhost, s.shost = true, true, 2, 1, 0, false, false
+        sync()
         env.step_frame(1)
 
         -- Guest spawn must skip even if is_master were spoofed true
@@ -253,18 +261,111 @@ local function test_hp_roles_and_host_migration()
 
     -- Case D: Local-network host vs join-wait
     do
-        local _, s, sync, spawn = make_hp_env({
-            present = true, online = true, multi = true, state = 2, me = 0, host = 0,
-            qhost = true, shost = true, is_local = true, local_host = true, join_wait = false,
+        local env, s, sync, spawn = make_hp_env({
+            present = true, online = false, multi = false, state = 0, me = -1, host = -1,
+            qhost = false, shost = false, is_local = true, local_host = false, join_wait = false,
             switching = false, leave = 0, ending = false,
         })
-        assert_eq(spawn({ uid = 30, range = 1, orig_tier = 1, is_master = true }), -1, "Local-session host must lock")
+        env.step_frame(1)
+        s.online, s.multi, s.state, s.me, s.host, s.qhost, s.shost, s.local_host = true, true, 2, 0, 0, true, true, true
+        sync()
+        assert_eq(spawn({ uid = 30, range = 1, orig_tier = 1, is_master = true }), -1, "Verified local-session host must lock")
         s.join_wait = true
         sync()
         assert_eq(spawn({ uid = 31, range = 1, orig_tier = 1, is_master = true }), 1, "Local-session join-wait must skip")
     end
 
     print("PASS hp_roles_and_host_migration")
+end
+
+-- Round 2 P1-3 (Host migration + REFramework Reset scripts) & P2-5 (IsQuestJoinWait with online=false)
+local function test_hp_reload_and_join_wait()
+    -- P1-3 Case 1: Guest -> Host Migration -> REFramework Reset scripts -> MUST STILL BLOCK!
+    do
+        local env, s, sync, spawn, em_mgr = make_hp_env({
+            present = true, online = false, multi = false, state = 0, me = -1, host = -1,
+            qhost = false, shost = false, is_local = false, local_host = false, join_wait = false,
+            switching = false, leave = 0, ending = false,
+        })
+        env.step_frame(1)
+        -- 1. Join as guest
+        s.online, s.multi, s.state, s.me, s.host, s.qhost, s.shost = true, true, 2, 1, 0, false, false
+        sync()
+        assert_eq(spawn({ uid = 40, range = 1, orig_tier = 1, is_master = true }), 1, "Guest skips")
+
+        -- 2. Original host disconnects -> local player (slot 1) inherits host
+        s.host, s.qhost, s.shost = 1, true, true
+        sync()
+        env.invoke_hooked("app.EnemyManager", "evNetHostChange(app.net_session_manager.SESSION_TYPE, System.Int32)", { nil, em_mgr.__addr, 2, 1 })
+        assert_eq(spawn({ uid = 41, range = 1, orig_tier = 1, is_master = true }), 1, "Migrated host skips before reload")
+
+        -- 3. Player runs REFramework "Reset scripts" mid-hunt!
+        env.reset_scripts()
+        env.load_script(MODS.hp)
+        assert_eq(spawn({ uid = 42, range = 1, orig_tier = 1, is_master = true }), 1, "Migrated host MUST STILL skip after Reset scripts (P1-3)")
+
+        -- 4. Even if slot 0 were recycled (me=0, host=0) when reloading mid-online-quest -> MUST STILL skip!
+        s.me, s.host = 0, 0
+        sync()
+        env.reset_scripts()
+        env.load_script(MODS.hp)
+        assert_eq(spawn({ uid = 43, range = 1, orig_tier = 1, is_master = true }), 1, "Mid-online-quest reload with me==host==0 MUST fail closed (P1-3)")
+
+        -- 5. Return to clean offline/solo -> latch resets -> new Solo & new Initial Quest Host both work!
+        s.online, s.multi, s.state, s.me, s.host, s.qhost, s.shost = false, false, 0, -1, -1, false, false
+        sync()
+        env.step_frame(1)
+        assert_eq(spawn({ uid = 44, range = 1, orig_tier = 1, is_master = true }), -1, "Solo after quest recovery must lock")
+
+        -- Start a fresh online quest as Initial Quest Host (slot 0)
+        s.online, s.multi, s.state, s.me, s.host, s.qhost, s.shost = true, true, 2, 0, 0, true, true
+        sync()
+        assert_eq(spawn({ uid = 45, range = 1, orig_tier = 1, is_master = true }), -1, "Fresh Initial Quest Host after clean return must lock")
+    end
+
+    -- P1-3 Case 2: Reset scripts in genuine Solo still works immediately
+    do
+        local env, _, _, spawn = make_hp_env({
+            present = true, online = false, multi = false, state = 0, me = -1, host = -1,
+            qhost = false, shost = false, is_local = false, local_host = false, join_wait = false,
+            switching = false, leave = 0, ending = false,
+        })
+        env.reset_scripts()
+        env.load_script(MODS.hp)
+        assert_eq(spawn({ uid = 50, range = 1, orig_tier = 1, is_master = true }), -1, "Reset scripts in clean Solo must still lock")
+    end
+
+    -- P1-3 Case 3: Native QuestJoinMemberList._IsRecvJoinSyncPacket == true blocks even if me==host==0
+    do
+        local env, s, sync, spawn = make_hp_env({
+            present = true, online = false, multi = false, state = 0, me = -1, host = -1,
+            qhost = false, shost = false, is_local = false, local_host = false, join_wait = false,
+            recv_join_sync = false, switching = false, leave = 0, ending = false,
+        })
+        env.step_frame(1)
+        s.online, s.multi, s.state, s.me, s.host, s.qhost, s.shost, s.recv_join_sync = true, true, 2, 0, 0, true, true, true
+        sync()
+        assert_eq(spawn({ uid = 55, range = 1, orig_tier = 1, is_master = true }), 1, "_IsRecvJoinSyncPacket==true must block")
+    end
+
+    -- P2-5: online=false, multi=false, state=INACTIVE, me=-1, host=-1, IsQuestJoinWait=true MUST NOT be treated as Solo!
+    for _, is_local_flag in ipairs({ false, true }) do
+        local env, s, sync, spawn = make_hp_env({
+            present = true, online = false, multi = false, state = 0, me = -1, host = -1,
+            qhost = false, shost = false, is_local = is_local_flag, local_host = false, join_wait = true,
+            switching = false, leave = 0, ending = false,
+        })
+        assert_eq(spawn({ uid = 60, range = 1, orig_tier = 1, is_master = true }), 1,
+            "IsQuestJoinWait==true with online=false must skip (is_local=" .. tostring(is_local_flag) .. ") (P2-5)")
+
+        -- Once join-wait ends and normal solo is confirmed, locking resumes!
+        s.join_wait = false
+        sync()
+        assert_eq(spawn({ uid = 61, range = 1, orig_tier = 1, is_master = true }), -1,
+            "Normal Solo after IsQuestJoinWait clears must resume locking (P2-5)")
+    end
+
+    print("PASS hp_reload_and_join_wait")
 end
 
 --------------------------------------------------------------------------------
@@ -463,6 +564,8 @@ local function make_layered_env(opts)
         part0 = part0,
         ot_cur_parts = ot_cur_parts,
         eq_param = eq_param,
+        sdm = sdm,
+        user_save = user_save,
         gui_mgr = gui_mgr,
         dlc_mod = dlc_mod,
     }
@@ -488,7 +591,7 @@ local function test_layered_dlc_scope_and_zero_bitset_writes()
     do
         local env, refs = make_layered_env({ dlc_ready = true })
 
-        -- Outside UI scope -> stays native false
+        -- Outside UI scope -> isHaveOuterArmor stays native false, setCurrentOuterArmor MUST NOT write (P1-2)
         local out_scope = env.invoke_hooked(
             "app.EquipUtil",
             "isHaveOuterArmor(app.ArmorDef.SERIES, app.ArmorDef.ARMOR_PARTS, app.CharacterDef.GENDER, System.Int32)",
@@ -496,8 +599,50 @@ local function test_layered_dlc_scope_and_zero_bitset_writes()
             function() return 0 end
         )
         assert_eq(out_scope, 0, "Outside UI scope must keep native false")
+        env.invoke_hooked(
+            "app.EquipUtil",
+            "setCurrentOuterArmor(app.ArmorDef.ARMOR_PARTS, app.ArmorDef.SERIES, app.CharacterDef.GENDER)",
+            { nil, 0, 10, 0 },
+            function() end
+        )
+        assert_eq(refs.part0._fields.Series, 0, "Outside scope Hunter setCurrentOuterArmor must NOT write (P1-2)")
 
-        -- Inside UI scope:
+        -- Browse / Preview / Cancel scopes MUST NOT write saved outfit slot (P1-2)
+        env.invoke_hooked("app.GUI080200HunterOuterEquipList", "updatePreview()", {}, function()
+            env.invoke_hooked(
+                "app.EquipUtil",
+                "setCurrentOuterArmor(app.ArmorDef.ARMOR_PARTS, app.ArmorDef.SERIES, app.CharacterDef.GENDER)",
+                { nil, 0, 10, 0 },
+                function() end
+            )
+        end)
+        assert_eq(refs.part0._fields.Series, 0, "Hunter updatePreview must NOT write saved outfit (P1-2)")
+
+        env.invoke_hooked("app.GUI080200HunterOuterEquipList", "callbackCancel(via.gui.Control, via.gui.SelectItem, System.UInt32)", {}, function()
+            env.invoke_hooked(
+                "app.EquipUtil",
+                "setCurrentOuterArmor(app.ArmorDef.ARMOR_PARTS, app.ArmorDef.SERIES, app.CharacterDef.GENDER)",
+                { nil, 0, 10, 0 },
+                function() end
+            )
+        end)
+        assert_eq(refs.part0._fields.Series, 0, "Hunter callbackCancel must NOT write saved outfit (P1-2)")
+
+        -- Confirm scope + mid-call save-slot switch -> MUST NOT write (character switch protection, P1-2)
+        env.invoke_hooked("app.GUI080200HunterOuterEquipList", "decide(System.Int32)", { nil, 0 }, function()
+            env.invoke_hooked(
+                "app.EquipUtil",
+                "setCurrentOuterArmor(app.ArmorDef.ARMOR_PARTS, app.ArmorDef.SERIES, app.CharacterDef.GENDER)",
+                { nil, 0, 10, 0 },
+                function()
+                    refs.sdm._fields.CurrentUserDataIndex = 1 -- simulated save-slot change between PRE and POST
+                end
+            )
+        end)
+        assert_eq(refs.part0._fields.Series, 0, "Save-slot change between PRE & POST must abort Hunter write (P1-2)")
+        refs.sdm._fields.CurrentUserDataIndex = 0
+
+        -- Inside confirm scope (GUI080200HunterOuterEquipList.decide):
         env.invoke_hooked("app.GUI080200HunterOuterEquipList", "decide(System.Int32)", { nil, 0 }, function()
             -- Regular Male -> allowed (1)
             local ok_m = env.invoke_hooked(
@@ -533,7 +678,7 @@ local function test_layered_dlc_scope_and_zero_bitset_writes()
                 { nil, 0, 10, 0 },
                 function() end -- native blocked because bit is off
             )
-            assert_eq(refs.part0._fields.Series, 10, "Regular hunter armor should be equipped via direct slot setter")
+            assert_eq(refs.part0._fields.Series, 10, "Regular hunter armor should be equipped on user confirm")
             assert_eq(refs.hunter_flags._on_calls, 0, "Hunter _OuterArmorFlags must NEVER be written (P1-4)")
 
             -- Attempt to equip paid DLC series 99 -> MUST remain 10 (blocked!)
@@ -546,7 +691,7 @@ local function test_layered_dlc_scope_and_zero_bitset_writes()
             assert_eq(refs.part0._fields.Series, 10, "Paid DLC armor must NOT be equipped")
         end)
 
-        -- checkUnowned MUST run original (not SKIP_ORIGINAL!): regular kept, unowned DLC stripped natively!
+        -- checkUnowned MUST run original (not SKIP_ORIGINAL!), keep regular, strip DLC, and NOT enable setter writes!
         local orig_ran = false
         local dlc_check_res, reg_check_res
         env.invoke_hooked(
@@ -574,16 +719,49 @@ local function test_layered_dlc_scope_and_zero_bitset_writes()
         assert_eq(reg_check_res, 1, "checkUnowned keeps regular non-DLC armor")
         assert_eq(dlc_check_res, 0, "checkUnowned still sees paid DLC as unowned")
 
-        -- Otomo armor & weapon equip: ZERO bitset writes, paid DLC blocked!
+        -- Otomo P1-2 checks: outside scope, browse/preview, cancel, and slot switch MUST ALL BE BLOCKED!
         env.invoke_hooked("app.EquipUtil_Otomo", "setCurrentOuterArmor(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)", { nil, 1, 5 }, function() end)
-        assert_eq(refs.ot_cur_parts[1], 5, "Regular Otomo armor equipped via setPart")
-        assert_eq(refs.ot_armor_flags._on_calls, 0, "Otomo armor flags must NEVER be written (P1-4)")
-        env.invoke_hooked("app.EquipUtil_Otomo", "setCurrentOuterArmor(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)", { nil, 1, 50 }, function() end)
-        assert_eq(refs.ot_cur_parts[1], 5, "Paid DLC Otomo armor must NOT be equipped")
-
+        assert_eq(refs.ot_cur_parts[1], 0, "Outside scope Otomo setCurrentOuterArmor MUST NOT write (P1-2)")
         env.invoke_hooked("app.EquipUtil_Otomo", "setCurrentOuterWeapon(app.OtEquipDef.EQUIP_DATA_ID)", { nil, 60 }, function() end)
-        assert_eq(refs.eq_param._fields.OtOuterWeaponCurrent, 60, "Regular Otomo weapon equipped directly")
-        assert_eq(refs.ot_wp_flags._on_calls, 0, "Otomo weapon flags must NEVER be written (P1-4)")
+        assert_eq(refs.eq_param._fields.OtOuterWeaponCurrent, 0, "Outside scope Otomo setCurrentOuterWeapon MUST NOT write (P1-2)")
+
+        env.invoke_hooked("app.GUI080200OtomoOuterEquipList", "updatePreview()", {}, function()
+            env.invoke_hooked("app.EquipUtil_Otomo", "setCurrentOuterArmor(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)", { nil, 1, 5 }, function() end)
+            env.invoke_hooked("app.EquipUtil_Otomo", "setCurrentOuterWeapon(app.OtEquipDef.EQUIP_DATA_ID)", { nil, 60 }, function() end)
+        end)
+        assert_eq(refs.ot_cur_parts[1], 0, "Otomo updatePreview MUST NOT write saved armor (P1-2)")
+        assert_eq(refs.eq_param._fields.OtOuterWeaponCurrent, 0, "Otomo updatePreview MUST NOT write saved weapon (P1-2)")
+
+        env.invoke_hooked("app.GUI080200OtomoOuterEquipList", "callbackCancelCore(via.gui.Control, via.gui.SelectItem, System.UInt32)", {}, function()
+            env.invoke_hooked("app.EquipUtil_Otomo", "setCurrentOuterArmor(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)", { nil, 1, 5 }, function() end)
+            env.invoke_hooked("app.EquipUtil_Otomo", "setCurrentOuterWeapon(app.OtEquipDef.EQUIP_DATA_ID)", { nil, 60 }, function() end)
+        end)
+        assert_eq(refs.ot_cur_parts[1], 0, "Otomo callbackCancelCore MUST NOT write saved armor (P1-2)")
+        assert_eq(refs.eq_param._fields.OtOuterWeaponCurrent, 0, "Otomo callbackCancelCore MUST NOT write saved weapon (P1-2)")
+
+        -- Otomo confirm scope with mid-call save-slot switch -> MUST NOT write!
+        env.invoke_hooked("app.GUI080200OtomoOuterEquipList", "decide(System.Int32)", { nil, 0 }, function()
+            env.invoke_hooked("app.EquipUtil_Otomo", "setCurrentOuterArmor(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)", { nil, 1, 5 }, function()
+                refs.sdm._fields.CurrentUserDataIndex = 2
+            end)
+        end)
+        assert_eq(refs.ot_cur_parts[1], 0, "Save-slot change between PRE & POST must abort Otomo armor write (P1-2)")
+        refs.sdm._fields.CurrentUserDataIndex = 0
+
+        -- Otomo explicit user-confirm scope (decide & Overview <callbackDecide>b__11_0): ZERO bitset writes, paid DLC blocked!
+        env.invoke_hooked("app.GUI080200OtomoOuterEquipList", "decide(System.Int32)", { nil, 0 }, function()
+            env.invoke_hooked("app.EquipUtil_Otomo", "setCurrentOuterArmor(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)", { nil, 1, 5 }, function() end)
+            assert_eq(refs.ot_cur_parts[1], 5, "Regular Otomo armor equipped on confirm via setPart")
+            assert_eq(refs.ot_armor_flags._on_calls, 0, "Otomo armor flags must NEVER be written (P1-4)")
+            env.invoke_hooked("app.EquipUtil_Otomo", "setCurrentOuterArmor(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)", { nil, 1, 50 }, function() end)
+            assert_eq(refs.ot_cur_parts[1], 5, "Paid DLC Otomo armor must NOT be equipped")
+        end)
+
+        env.invoke_hooked("app.GUI080200OtomoOverview", "<callbackDecide>b__11_0(app.OtEquipDef.EQUIP_TYPE, app.OtEquipDef.EQUIP_DATA_ID)", { nil, 0, 60 }, function()
+            env.invoke_hooked("app.EquipUtil_Otomo", "setCurrentOuterWeapon(app.OtEquipDef.EQUIP_DATA_ID)", { nil, 60 }, function() end)
+            assert_eq(refs.eq_param._fields.OtOuterWeaponCurrent, 60, "Regular Otomo weapon equipped on confirm")
+            assert_eq(refs.ot_wp_flags._on_calls, 0, "Otomo weapon flags must NEVER be written (P1-4)")
+        end)
 
         -- Weapon open checks: unknown / DLC recipe must preserve native false (P1-3)
         local unknown_recipe = env.make_obj({ _fields = { _WeaponType = 0, _WeaponData = env.make_obj({ _fields = { wid = 999 } }) } })
@@ -600,8 +778,10 @@ local function test_layered_dlc_scope_and_zero_bitset_writes()
 end
 
 local function test_layered_bitset_restore_failures()
-    -- Batch failure: weapon IDs 1, 2, 3 are regular non-DLC (9 is DLC, skipped).
-    -- Make ID 2 throw in off(); IDs 1 and 3 MUST still be restored, error logged, circuit-breaker tripped!
+    -- Case 1: off() throws on weapon ID 2 (IDs 1, 2, 3 regular; 9 is DLC).
+    -- Verifies: (a) 1 & 3 restored, (b) error logged & circuit-breaker tripped,
+    -- (c) bit 2 recovery record is NOT discarded, (d) dirty save is BLOCKED while bit 2 stays dirty,
+    -- (e) once transient error clears, retry (on_frame / before_save) restores bit 2 to false & unblocks clean save!
     local env, refs = make_layered_env({ dlc_ready = true, wp_initial_on = {}, wp_fail_off = { 2 } })
     local seen_during = {}
     env.invoke_hooked("app.OuterWeaponEquipBoxInfo", "setupEquipList()", {}, function()
@@ -615,23 +795,69 @@ local function test_layered_bitset_restore_failures()
     assert_eq(seen_during[3], true, "Regular weapon 3 temporarily flipped ON")
     assert_eq(seen_during[9], nil, "Paid DLC weapon 9 must NEVER be flipped ON")
 
-    -- After restore: 1 and 3 MUST be restored to false despite 2 throwing; error MUST be logged!
+    -- After POST: 1 and 3 MUST be restored to false despite 2 throwing; bit 2 stays dirty until recovered!
     assert_eq(refs.ls_wp_flags._bits[1], false, "Weapon 1 must still be restored even when weapon 2 fails")
     assert_eq(refs.ls_wp_flags._bits[3], false, "Weapon 3 must still be restored even when weapon 2 fails")
-    assert(#env.logs.error >= 1, "Bitset restore failure MUST emit log.error (P1-4)")
+    assert_eq(refs.ls_wp_flags._bits[2], true, "Faulted weapon 2 is still dirty in mock before retry")
+    assert(#env.logs.error >= 1, "Bitset restore failure MUST emit log.error (P1-1)")
 
     -- Circuit-breaker check: next setupEquipList MUST NOT perform any further flips!
     local prev_on_calls = refs.ls_wp_flags._on_calls
     env.invoke_hooked("app.OuterWeaponEquipBoxInfo", "setupEquipList()", {}, function() end)
-    assert_eq(refs.ls_wp_flags._on_calls, prev_on_calls, "Circuit-breaker must halt all future bit flips after failure (P1-4)")
+    assert_eq(refs.ls_wp_flags._on_calls, prev_on_calls, "Circuit-breaker must halt all future bit flips after failure (P1-1)")
 
-    -- Single-bit sticky failure (off succeeds without throwing, but readback isOn is still true!)
+    -- Dirty-save guard: while bit 2 STILL refuses to clear, auto-save & manual-save MUST BE BLOCKED!
+    local auto_saved = false
+    env.invoke_hooked("app.SaveDataManager", "requestSaveDataAutoSave(app.SaveDataManager.SaveDataRequestAppCallback)", {}, function()
+        auto_saved = true
+    end)
+    assert_eq(auto_saved, false, "Auto-save MUST be blocked while temporary weapon bit 2 remains unrestored (P1-1)")
+
+    -- Transient fault clears -> recovery record was RETAINED (not discarded!) -> on_frame recovers bit 2 to false!
+    refs.ls_wp_flags._fail_off[2] = nil
+    env.step_frame(1)
+    assert_eq(refs.ls_wp_flags._bits[2], false, "Retained recovery queue MUST restore bit 2 back to false once fault clears (P1-1)")
+
+    -- Now that all bits are verified false, save proceeds cleanly (while circuit-breaker still stays tripped)!
+    local manual_saved = false
+    env.invoke_hooked("app.SaveDataManager", "requestSaveDataManualSave(app.SaveDataManager.SaveDataRequestAppCallback)", {}, function()
+        manual_saved = true
+    end)
+    assert_eq(manual_saved, true, "Save must proceed normally once all temporary bits are verified restored")
+    env.invoke_hooked("app.OuterWeaponEquipBoxInfo", "setupEquipList()", {}, function() end)
+    assert_eq(refs.ls_wp_flags._on_calls, prev_on_calls, "Circuit-breaker remains active after recovery")
+
+    -- Case 2: Sticky readback failure (off succeeds without throwing, but isOn stays true!)
+    -- Verify token retained, dirty save blocked, and script_reset recovers bit 1 once sticky fault clears!
     local env2, refs2 = make_layered_env({ dlc_ready = true, wp_initial_on = { 2, 3 }, wp_sticky_off = { 1 } })
     env2.invoke_hooked("app.OuterWeaponEquipBoxInfo", "setupEquipList()", {}, function() end)
-    assert(#env2.logs.error >= 1, "Readback mismatch (still_on=true) MUST emit log.error (P1-4)")
+    assert_eq(refs2.ls_wp_flags._bits[1], true, "Sticky bit 1 still on after POST")
+    assert(#env2.logs.error >= 1, "Readback mismatch (still_on=true) MUST emit log.error (P1-1)")
     local prev2 = refs2.ls_wp_flags._on_calls
     env2.invoke_hooked("app.OuterWeaponEquipBoxInfo", "setupEquipList()", {}, function() end)
-    assert_eq(refs2.ls_wp_flags._on_calls, prev2, "Readback failure must also trip circuit-breaker (P1-4)")
+    assert_eq(refs2.ls_wp_flags._on_calls, prev2, "Readback failure must trip circuit-breaker (P1-1)")
+
+    local dirty_saved2 = false
+    env2.invoke_hooked("app.SaveDataManager", "requestSaveDataManualSave(app.SaveDataManager.SaveDataRequestAppCallback)", {}, function()
+        dirty_saved2 = true
+    end)
+    assert_eq(dirty_saved2, false, "Manual save MUST be blocked while sticky bit 1 remains true (P1-1)")
+
+    -- Clear sticky fault and fire re.on_script_reset -> retained recovery queue MUST clear bit 1!
+    refs2.ls_wp_flags._sticky_off[1] = nil
+    env2.trigger_script_reset()
+    assert_eq(refs2.ls_wp_flags._bits[1], false, "Script reset recovery MUST clear retained sticky bit 1 back to false (P1-1)")
+    assert_eq(refs2.ls_wp_flags._bits[2], true, "Originally owned weapon 2 MUST remain true")
+    assert_eq(refs2.ls_wp_flags._bits[3], true, "Originally owned weapon 3 MUST remain true")
+
+    -- Case 3: Pre-save serialization hook (cOuterWeaponFlagParam.setupBeforeSave) flushes retained bits!
+    local env3, refs3 = make_layered_env({ dlc_ready = true, wp_initial_on = { 2, 3 }, wp_fail_off = { 1 } })
+    env3.invoke_hooked("app.OuterWeaponEquipBoxInfo", "setupEquipList()", {}, function() end)
+    assert_eq(refs3.ls_wp_flags._bits[1], true, "Bit 1 initially dirty after fault")
+    refs3.ls_wp_flags._fail_off[1] = nil
+    env3.invoke_hooked("app.savedata.cOuterWeaponFlagParam", "setupBeforeSave()", {}, function()
+        assert_eq(refs3.ls_wp_flags._bits[1], false, "setupBeforeSave PRE must flush dirty bit 1 before serialization (P1-1)")
+    end)
 
     print("PASS layered_bitset_restore_failures")
 end
@@ -743,6 +969,91 @@ local function test_meal_nesting_and_sources()
     print("PASS meal_nesting_and_sources")
 end
 
+-- Round 2 P2-4 (Zero legality bypass via UI toggles or manual JSON edit) + 5 Presets compatibility
+local function test_meal_legality_and_presets()
+    local env = mock.new_env()
+    -- Simulate malicious/manual JSON edit: strict_table_match=false, allow_all_random_tables_in_ui=true,
+    -- slot1=18 (Village Feast Lucky Cat, Table 3 ONLY), slot2=5 (Evade Small, Table 2 ONLY),
+    -- and an older 3-preset array to test automatic upgrade to 5 presets!
+    env.set_config("mhws_custom_random_meal_skills.json", {
+        enabled = true,
+        slot1_skill = 18,
+        slot2_skill = 5,
+        strict_table_match = false,
+        allow_all_random_tables_in_ui = true,
+        presets = {
+            { name = "Saved 1", slot1 = 22, slot2 = 24 },
+            { name = "Saved 2", slot1 = 24, slot2 = 25 },
+            { name = "Saved 3", slot1 = 5,  slot2 = 22 },
+        },
+    })
+
+    local function mk_row(tbl, skill)
+        return env.make_obj({
+            _fields = { _RandomTable = tbl, _RandomValue = 10 },
+            _methods = { ["get_MealSkill()"] = function() return skill end },
+        })
+    end
+    local r22_t1, r25_t1 = mk_row(1, 22), mk_row(1, 25) -- Table 1 (self-cook)
+    local r5_t2,  r26_t2 = mk_row(2, 5),  mk_row(2, 26) -- Table 2 (self-cook)
+    local r18_t3 = mk_row(3, 18)                        -- Table 3 (village feast ONLY!)
+
+    local food1 = env.make_obj({ _fields = { _RandomTable = env.make_array({ 1 }) } })
+    local food2 = env.make_obj({ _fields = { _RandomTable = env.make_array({ 2 }) } })
+    local dining = env.make_obj({
+        _fields = {
+            _FoodData = env.make_obj({ _fields = { _Values = env.make_array({ food1, food2 }) } }),
+            _MealSkillRandomTable = env.make_obj({ _fields = { _Values = env.make_array({ r22_t1, r25_t1, r5_t2, r26_t2, r18_t3 }) } }),
+            _MealSkill = env.make_obj({ _fields = { _Values = env.make_array({}) } }),
+        }
+    })
+    env.set_singleton("app.VariousDataManager", env.make_obj({
+        _fields = { _Setting = env.make_obj({ _fields = { _FacilitySetting = env.make_obj({ _fields = { _FacilityDiningSetting = dining } }) } }) }
+    }))
+
+    env.load_script(MODS.meal)
+
+    local sf = env.make_bitset(64, {})
+    local me = env.make_obj({ _methods = { ["get_SkillFlag()"] = function() return sf end } })
+    env.invoke_hooked("app.cMealEffect", "copyFrom(app.user_data.MealData.cData, System.Boolean)", { nil, me.__addr, 0, 1 })
+
+    -- Roll Table 1: BOTH Feast skill 18 AND Table-2-only skill 5 MUST be rejected -> stays vanilla 25!
+    local args1 = { nil, me.__addr, r25_t1.__addr }
+    env.invoke_hooked("app.cMealEffect", "addRandomTableParam(app.MealDef.RANDOM_SKILL_TBL_Fixed)", { nil, me.__addr, 1 }, function()
+        env.invoke_hooked("app.cMealEffect", "addRandomData(app.user_data.MealSkillRandomTable.cData)", args1)
+    end)
+    assert_eq(env.sandbox.sdk.to_managed_object(args1[3]):call("get_MealSkill()"), 25,
+        "Table 1 self-cook MUST reject feast skill 18 AND Table-2-only skill 5 even with JSON bypass (P2-4)")
+
+    -- Roll Table 2: Feast skill 18 MUST STILL be rejected, while Table-2-legal skill 5 IS legally applied!
+    local args2 = { nil, me.__addr, r26_t2.__addr }
+    env.invoke_hooked("app.cMealEffect", "addRandomTableParam(app.MealDef.RANDOM_SKILL_TBL_Fixed)", { nil, me.__addr, 2 }, function()
+        env.invoke_hooked("app.cMealEffect", "addRandomData(app.user_data.MealSkillRandomTable.cData)", args2)
+    end)
+    assert_eq(env.sandbox.sdk.to_managed_object(args2[3]):call("get_MealSkill()"), 5,
+        "Table 2 self-cook MUST reject feast skill 18 and legally pick Table 2 skill 5 (P2-4)")
+
+    -- Roll illegal Table 3 directly in custom cook -> MUST be rejected (not in cooking_table_ids)!
+    local me2 = env.make_obj({ _methods = { ["get_SkillFlag()"] = function() return env.make_bitset(64, {}) end } })
+    env.invoke_hooked("app.cMealEffect", "copyFrom(app.user_data.MealData.cData, System.Boolean)", { nil, me2.__addr, 0, 1 })
+    local args3 = { nil, me2.__addr, r25_t1.__addr }
+    env.invoke_hooked("app.cMealEffect", "addRandomTableParam(app.MealDef.RANDOM_SKILL_TBL_Fixed)", { nil, me2.__addr, 3 }, function()
+        env.invoke_hooked("app.cMealEffect", "addRandomData(app.user_data.MealSkillRandomTable.cData)", args3)
+    end)
+    assert_eq(env.sandbox.sdk.to_managed_object(args3[3]):call("get_MealSkill()"), 25,
+        "Non-cooking Table 3 MUST NEVER be allowed to inject feast skill 18 (P2-4)")
+
+    -- Verify 5 presets rendered in UI (preserving Saved 1..3 and padding Preset 4..5)
+    local _, texts = env.draw_ui()
+    local joined = table.concat(texts, "\n")
+    assert(joined:find("Saved 1", 1, true), "Existing Preset 1 must be preserved")
+    assert(joined:find("Saved 3", 1, true), "Existing Preset 3 must be preserved")
+    assert(joined:find("Preset 4", 1, true), "Preset 4 must be auto-added")
+    assert(joined:find("Preset 5", 1, true), "Preset 5 must be auto-added")
+
+    print("PASS meal_legality_and_presets")
+end
+
 --------------------------------------------------------------------------------
 -- 4. Mod 4 & Mod 5 (VFX): P2-6 cEffectOverwriteParams Restoration on Reuse
 --------------------------------------------------------------------------------
@@ -847,6 +1158,82 @@ local function test_vfx_overwrite_params_reuse()
     print("PASS vfx_overwrite_params_reuse")
 end
 
+-- Round 2 P2-6: Partial write failure rollback (_Scale succeeds, _BitFlag or _BitFlag._Value throws)
+local function test_vfx_partial_write_fault_rollback()
+    local function run_fault_case(mod_key, mod_path, eff_id, cfg_path, cfg_tbl, fail_target)
+        local env = mock.new_env()
+        env.define_type("app.EffectID_Hit.ID", nil, {
+            PL_SLASH_ZAKU = 101,
+            PL_SLASH_FIRE = 202,
+        })
+        env.set_config(cfg_path, cfg_tbl)
+        env.load_script(mod_path)
+
+        local bf = env.make_obj({ _fields = { _Value = 0 } })
+        local ow = env.make_obj({ _fields = { _Scale = 1.0, _BitFlag = bf } })
+        local container = env.make_obj({
+            _methods = {
+                ["setEmitMaskBit(System.UInt32)"] = function() end,
+                ["setUniformScale(System.Single)"] = function() end,
+                ["setPlaySpeed(System.Single)"] = function() end,
+                ["killAll()"] = function() end,
+            }
+        })
+
+        -- Inject fault on second write AFTER _Scale succeeds!
+        if fail_target == "ow_bitflag" then
+            ow._set_errors = { _BitFlag = true }
+        elseif fail_target == "bf_value" then
+            bf._set_errors = { _Value = true }
+        end
+
+        local during_scale, during_bits
+        env.invoke_hooked(
+            "app.EPVExpertHit",
+            "playEffect(app.EffectID_Hit.ID, via.GameObject, app.cEffectOverwriteParams, via.GameObject)",
+            { nil, 0, eff_id, 0, ow.__addr, 0 },
+            function()
+                during_scale = ow._fields._Scale
+                during_bits = bf._fields._Value
+                return container.__addr
+            end
+        )
+
+        assert_eq(during_scale, 1.0, mod_key .. " (" .. fail_target .. ") must roll back _Scale to 1.0 immediately on partial write fault (P2-6)")
+        assert_eq(during_bits, 0, mod_key .. " (" .. fail_target .. ") must roll back _BitFlag._Value to 0 immediately on partial write fault (P2-6)")
+        assert_eq(ow._fields._Scale, 1.0, mod_key .. " (" .. fail_target .. ") _Scale must remain 1.0 after POST (P2-6)")
+        assert_eq(bf._fields._Value, 0, mod_key .. " (" .. fail_target .. ") _BitFlag._Value must remain 0 after POST (P2-6)")
+
+        -- Subsequent normal VFX call reusing the exact same ow must be completely unaffected!
+        ow._set_errors = nil
+        bf._set_errors = nil
+        local next_scale, next_bits
+        env.invoke_hooked(
+            "app.EPVExpertHit",
+            "playEffect(app.EffectID_Hit.ID, via.GameObject, app.cEffectOverwriteParams, via.GameObject)",
+            { nil, 0, 9999, 0, ow.__addr, 0 }, -- unrelated non-matching EffectID
+            function()
+                next_scale = ow._fields._Scale
+                next_bits = bf._fields._Value
+                return container.__addr
+            end
+        )
+        assert_eq(next_scale, 1.0, mod_key .. " subsequent unrelated VFX must see pristine _Scale=1.0 (P2-6)")
+        assert_eq(next_bits, 0, mod_key .. " subsequent unrelated VFX must see pristine _BitFlag=0 (P2-6)")
+    end
+
+    for _, target in ipairs({ "ow_bitflag", "bf_value" }) do
+        run_fault_case("elem", MODS.elem, 202, "mhws_reduce_elemental_vfx.json",
+            { enabled = true, mode = 1, effect_scale = 0.4, disable_sub_layer = true, throttle_ms = 0 }, target)
+        run_fault_case("dust_mode1", MODS.dust, 101, "mhws_reduce_hit_dust_vfx.json",
+            { enabled = true, mode = 1, effect_scale = 0.25, disable_sub_layer = true, throttle_ms = 0 }, target)
+        run_fault_case("dust_mode2", MODS.dust, 101, "mhws_reduce_hit_dust_vfx.json",
+            { enabled = true, mode = 2, throttle_ms = 0 }, target)
+    end
+
+    print("PASS vfx_partial_write_fault_rollback")
+end
+
 --------------------------------------------------------------------------------
 -- 5. Mod 6 (SFX): P2-7 No Global Poisoning by Dynamic IDs (ID 777 test)
 --------------------------------------------------------------------------------
@@ -939,10 +1326,13 @@ end
 -- Execute all scenarios
 test_hp_address_reuse_and_zero_weights()
 test_hp_roles_and_host_migration()
+test_hp_reload_and_join_wait()
 test_layered_dlc_scope_and_zero_bitset_writes()
 test_layered_bitset_restore_failures()
 test_meal_nesting_and_sources()
+test_meal_legality_and_presets()
 test_vfx_overwrite_params_reuse()
+test_vfx_partial_write_fault_rollback()
 test_sfx_no_global_poison()
 test_font_fallback_all_six()
 print("ALL LUA REGRESSION TESTS PASSED")
